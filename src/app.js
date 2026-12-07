@@ -75,6 +75,7 @@ import solicitudFacturaRoutes from './routes/solicitudFacturaRoutes.js';
 import ocrRoutes from './routes/ocrRoutes.js';
 import migracionMensualidadesRoutes from './routes/migracionMensualidadesRoutes.js';
 import inicialRoutes from './routes/inicialRoutes.js';
+import pdcRoutes from './routes/pdcRoutes.js';
 
 // Modelo y servicio para limpiezas periódicas
 import Sesion from './models/Sesion.js';
@@ -287,6 +288,8 @@ app.use('/solicitudes-factura', solicitudFacturaRoutes);
 app.use('/ocr', ocrRoutes);
 app.use('/api/inicial', inicialRoutes);
 app.use('/inicial', inicialRoutes);
+app.use('/api/docente/pdc', pdcRoutes);
+app.use('/docente/pdc', pdcRoutes);
 // ------------------------------
 app.use('/', permisosRoutes);
 
