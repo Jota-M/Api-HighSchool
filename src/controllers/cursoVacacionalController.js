@@ -1163,6 +1163,12 @@ class CursoVacacionalController {
 
       await client.query('COMMIT');
 
+      // Si el pago fue registrado en efectivo (confirmado al instante), enviar comprobante PDF por WhatsApp en segundo plano
+      if (esEfectivo) {
+        CursoVacacionalService.notificarPagoConfirmadoWhatsApp(codigo_grupo)
+          .catch((err) => console.error('[VacacionalWhatsApp] Error en notificación efectivo:', err.message));
+      }
+
       if (req.user) {
         const reqInfo = RequestInfo.extract(req);
         await ActividadLog.create({

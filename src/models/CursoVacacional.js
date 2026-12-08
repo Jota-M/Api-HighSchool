@@ -1106,6 +1106,17 @@ class InscripcionVacacional {
         cv.nombre as curso_nombre,
         cv.codigo as curso_codigo,
         cv.costo as curso_costo,
+        cv.dias_semana as curso_dias_semana,
+        cv.hora_inicio as curso_hora_inicio,
+        cv.hora_fin as curso_hora_fin,
+        cv.aula as curso_aula,
+        cv.fecha_inicio as curso_fecha_inicio,
+        cv.fecha_fin as curso_fecha_fin,
+        pv.nombre as periodo_nombre,
+        pv.tipo as periodo_tipo,
+        pk.nombre as paquete_nombre,
+        pk.cantidad_cursos as paquete_cantidad,
+        pk.precio as paquete_precio,
         pg.id as pago_id,
         pg.codigo_pago,
         COALESCE(pg.monto_pagado, 0) as monto_pagado,
@@ -1122,6 +1133,8 @@ class InscripcionVacacional {
         pg.observaciones as observaciones_pago
       FROM inscripcion_vacacional iv
       INNER JOIN curso_vacacional cv ON iv.curso_vacacional_id = cv.id
+      INNER JOIN periodo_vacacional pv ON cv.periodo_vacacional_id = pv.id
+      LEFT JOIN paquete_vacacional pk ON iv.paquete_id = pk.id
       LEFT JOIN LATERAL (
         SELECT *
         FROM pago_vacacional p

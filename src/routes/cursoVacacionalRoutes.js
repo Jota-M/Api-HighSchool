@@ -334,6 +334,15 @@ router.get(
   InscripcionVacacionalPDFController.verPDFPreview
 );
 
+// Enviar recibo PDF por WhatsApp al tutor
+router.post(
+  '/inscripciones/:id/enviar-whatsapp',
+  authenticate,
+  authorize('curso_vacacional.ver'),
+  logActivity('enviar_recibo_vacacional_whatsapp', 'inscripcion_vacacional'),
+  InscripcionVacacionalPDFController.enviarReciboWhatsApp
+);
+
 // Listar inscripciones completadas (candidatas para certificado)
 router.get(
   '/inscripciones-completadas',
@@ -357,5 +366,14 @@ router.get(
   authenticate,
   authorize('curso_vacacional.ver'),
   CertificadoVacacionalController.verCertificadoPreview
+);
+
+// Enviar certificado PDF por WhatsApp al tutor
+router.post(
+  '/inscripciones/:id/certificado/enviar-whatsapp',
+  authenticate,
+  authorize('curso_vacacional.ver'),
+  logActivity('enviar_certificado_vacacional_whatsapp', 'inscripcion_vacacional'),
+  CertificadoVacacionalController.enviarCertificadoWhatsApp
 );
 export default router;

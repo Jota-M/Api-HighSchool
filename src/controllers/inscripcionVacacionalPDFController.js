@@ -3,6 +3,7 @@ import PDFDocument from 'pdfkit';
 import { InscripcionVacacional } from '../models/CursoVacacional.js';
 import ActividadLog from '../models/actividadLog.js';
 import RequestInfo from '../utils/requestInfo.js';
+import whatsappService from '../utils/whatsappService.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
@@ -11,6 +12,111 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 class InscripcionVacacionalPDFController {
+  static _construirNombreArchivo(inscripcion) {
+    const codigo = inscripcion.recibo_interno || inscripcion.codigo_pago || inscripcion.codigo_grupo || inscripcion.id;
+    const nombres = (inscripcion.nombres || 'Estudiante').trim().replace(/\s+/g, '_');
+    const apellido = (inscripcion.apellido_paterno || '').trim().replace(/\s+/g, '_');
+    return `Comprobante_${codigo}_${nombres}${apellido ? '_' + apellido : ''}.pdf`;
+  }
+
+  /**
+   * Genera el PDF en un Buffer en memoria a partir de datos ya cargados.
+   */
+  static async generarBufferDesdeDatos(inscripcion, inscripcionesGrupo) {
+    const lista = inscripcionesGrupo && inscripcionesGrupo.length > 0
+      ? inscripcionesGrupo
+      : [inscripcion];
+
+    const buffer = await new Promise((resolve, reject) => {
+      const doc = new PDFDocument({
+        size: 'LETTER',
+        margins: { top: 30, bottom: 30, left: 40, right: 40 },
+      });
+      const chunks = [];
+
+      doc.on('data', (chunk) => chunks.push(chunk));
+      doc.on('end', () => resolve(Buffer.concat(chunks)));
+      doc.on('error', reject);
+
+      InscripcionVacacionalPDFController.generatePDFContent(doc, inscripcion, lista)
+        .then(() => doc.end())
+        .catch(reject);
+    });
+
+    return {
+      buffer,
+      fileName: InscripcionVacacionalPDFController._construirNombreArchivo(inscripcion),
+      inscripcion,
+      inscripcionesGrupo: lista,
+    };
+  }
+
+  /**
+   * Genera Buffer de recibo PDF a partir del ID de una inscripción.
+   */
+  static async generarBufferPDF(inscripcionId) {
+    const inscripcion = await InscripcionVacacional.findById(inscripcionId);
+    if (!inscripcion) return null;
+
+    const inscripcionesGrupo = await InscripcionVacacional.findByCodigoGrupo(inscripcion.codigo_grupo);
+    return InscripcionVacacionalPDFController.generarBufferDesdeDatos(inscripcion, inscripcionesGrupo);
+  }
+
+  /**
+   * Genera Buffer de recibo PDF a partir del código de grupo.
+   */
+  static async generarBufferPDFPorGrupo(codigo_grupo) {
+    const inscripcionesGrupo = await InscripcionVacacional.findByCodigoGrupo(codigo_grupo);
+    if (!inscripcionesGrupo || inscripcionesGrupo.length === 0) return null;
+
+    return InscripcionVacacionalPDFController.generarBufferDesdeDatos(
+      inscripcionesGrupo[0],
+      inscripcionesGrupo
+    );
+  }
+
+  /**
+   * Construye el mensaje descriptivo para enviar el recibo por WhatsApp.
+   */
+  static construirCaptionWhatsApp(inscripcion, inscripcionesGrupo = []) {
+    const lista = inscripcionesGrupo.length > 0 ? inscripcionesGrupo : [inscripcion];
+    const estudiante = [inscripcion.nombres, inscripcion.apellido_paterno, inscripcion.apellido_materno]
+      .filter(Boolean)
+      .join(' ');
+    const montoTotal = Number(inscripcion.monto_pagado || 0).toFixed(2);
+    const metodoTexto = inscripcion.metodo_pago === 'efectivo'
+      ? 'Efectivo'
+      : 'QR (SIP - Banco BISA)';
+
+    const detalleCursos = lista.map((item) => {
+      const horaIni = item.curso_hora_inicio ? item.curso_hora_inicio.toString().slice(0, 5) : '';
+      const horaFin = item.curso_hora_fin ? item.curso_hora_fin.toString().slice(0, 5) : '';
+      const horario = [item.curso_dias_semana, horaIni && horaFin ? `${horaIni}-${horaFin}` : '']
+        .filter(Boolean)
+        .join(' · ');
+      return `• ${item.curso_nombre}${horario ? ` (${horario})` : ''}`;
+    }).join('\n');
+
+    return [
+      '✅ *Inscripción Confirmada — Cursos Vacacionales*',
+      '*U.E.P. La Voz de Cristo*',
+      '',
+      `👤 *Estudiante:* ${estudiante}`,
+      `👨‍👩‍👧 *Tutor:* ${inscripcion.nombre_tutor || 'N/D'}`,
+      inscripcion.periodo_nombre ? `📅 *Periodo:* ${inscripcion.periodo_nombre}` : null,
+      inscripcion.paquete_nombre ? `🎁 *Paquete:* ${inscripcion.paquete_nombre}` : null,
+      '',
+      '*Cursos inscritos:*',
+      detalleCursos,
+      '',
+      `💳 *Método:* ${metodoTexto}`,
+      `💰 *Total pagado:* Bs. ${montoTotal}`,
+      `🔖 *Código:* ${inscripcion.recibo_interno || inscripcion.codigo_grupo}`,
+      '',
+      'Adjuntamos su comprobante oficial en PDF.',
+    ].filter((line) => line !== null).join('\n');
+  }
+
   static async generarPDF(req, res) {
     try {
       const { id } = req.params;
@@ -20,37 +126,33 @@ class InscripcionVacacionalPDFController {
       if (!inscripcion) {
         return res.status(404).json({
           success: false,
-          message: 'Inscripción no encontrada'
+          message: 'Inscripción no encontrada',
         });
       }
 
-      // Obtener todas las inscripciones del mismo grupo
       const inscripcionesGrupo = await InscripcionVacacional.findByCodigoGrupo(
         inscripcion.codigo_grupo
       );
 
       const doc = new PDFDocument({
         size: 'LETTER',
-        margins: { top: 50, bottom: 50, left: 50, right: 50 }
+        margins: { top: 30, bottom: 30, left: 40, right: 40 },
       });
 
+      const fileName = InscripcionVacacionalPDFController._construirNombreArchivo(inscripcion);
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader(
-        'Content-Disposition',
-        `attachment; filename=Comprobante_${inscripcion.recibo_interno || inscripcion.codigo_grupo}_${inscripcion.nombres}_${inscripcion.apellido_paterno}.pdf`
-      );
+      res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
 
       doc.pipe(res);
 
       await InscripcionVacacionalPDFController.generatePDFContent(
-        doc, 
-        inscripcion, 
+        doc,
+        inscripcion,
         inscripcionesGrupo
       );
 
       doc.end();
 
-      // Log de actividad
       if (req.user) {
         const reqInfo = RequestInfo.extract(req);
         await ActividadLog.create({
@@ -58,21 +160,20 @@ class InscripcionVacacionalPDFController {
           accion: 'generar_pdf_inscripcion',
           modulo: 'curso_vacacional',
           tabla_afectada: 'inscripcion_vacacional',
-          registro_id: parseInt(id),
+          registro_id: parseInt(id, 10),
           ip_address: reqInfo.ip,
           user_agent: reqInfo.userAgent,
           resultado: 'exitoso',
-          mensaje: `PDF generado para inscripción ${inscripcion.codigo_inscripcion}`
+          mensaje: `PDF generado para inscripción ${inscripcion.codigo_inscripcion}`,
         });
       }
-
     } catch (error) {
       console.error('Error al generar PDF:', error);
-      
+
       if (!res.headersSent) {
         res.status(500).json({
           success: false,
-          message: 'Error al generar PDF: ' + error.message
+          message: 'Error al generar PDF: ' + error.message,
         });
       }
     }
@@ -87,7 +188,7 @@ class InscripcionVacacionalPDFController {
       if (!inscripcion) {
         return res.status(404).json({
           success: false,
-          message: 'Inscripción no encontrada'
+          message: 'Inscripción no encontrada',
         });
       }
 
@@ -103,14 +204,14 @@ class InscripcionVacacionalPDFController {
 
       const doc = new PDFDocument({
         size: 'LETTER',
-        margins: { top: 50, bottom: 50, left: 50, right: 50 }
+        margins: { top: 30, bottom: 30, left: 40, right: 40 },
       });
 
       doc.pipe(res);
 
       await InscripcionVacacionalPDFController.generatePDFContent(
-        doc, 
-        inscripcion, 
+        doc,
+        inscripcion,
         inscripcionesGrupo
       );
 
@@ -123,451 +224,413 @@ class InscripcionVacacionalPDFController {
           accion: 'ver_pdf_preview_inscripcion',
           modulo: 'curso_vacacional',
           tabla_afectada: 'inscripcion_vacacional',
-          registro_id: parseInt(id),
+          registro_id: parseInt(id, 10),
           ip_address: reqInfo.ip,
           user_agent: reqInfo.userAgent,
           resultado: 'exitoso',
-          mensaje: `PDF preview visualizado para inscripción ${inscripcion.codigo_inscripcion}`
+          mensaje: `PDF preview visualizado para inscripción ${inscripcion.codigo_inscripcion}`,
         });
       }
-
     } catch (error) {
       console.error('Error al generar preview:', error);
       if (!res.headersSent) {
         res.status(500).json({
           success: false,
-          message: 'Error al generar preview: ' + error.message
+          message: 'Error al generar preview: ' + error.message,
         });
       }
     }
   }
 
-  static async generatePDFContent(doc, inscripcion, inscripcionesGrupo) {
+  /**
+   * Envía el comprobante oficial de inscripción vacacional vía WhatsApp
+   * POST /api/cursos-vacacionales/inscripciones/:id/enviar-whatsapp
+   */
+  static async enviarReciboWhatsApp(req, res) {
+    try {
+      const { id } = req.params;
+      const { telefono } = req.body || {};
+
+      const resultadoPdf = await InscripcionVacacionalPDFController.generarBufferPDF(id);
+      if (!resultadoPdf) {
+        return res.status(404).json({
+          success: false,
+          message: 'Inscripción no encontrada',
+        });
+      }
+
+      const { buffer, fileName, inscripcion, inscripcionesGrupo } = resultadoPdf;
+      const telefonoDestino = (telefono || inscripcion.telefono_tutor || '').toString().trim();
+
+      if (!telefonoDestino) {
+        return res.status(400).json({
+          success: false,
+          message: 'La inscripción no tiene un número de teléfono / WhatsApp del tutor registrado',
+        });
+      }
+
+      const caption = InscripcionVacacionalPDFController.construirCaptionWhatsApp(
+        inscripcion,
+        inscripcionesGrupo
+      );
+
+      const resultado = await whatsappService.enviarDocumento({
+        to: telefonoDestino,
+        documentUrlOrBase64: buffer.toString('base64'),
+        fileName,
+        caption,
+      });
+
+      if (!resultado.success) {
+        return res.status(500).json({
+          success: false,
+          message: resultado.error || 'No se pudo enviar el comprobante por WhatsApp',
+        });
+      }
+
+      if (req.user) {
+        const reqInfo = RequestInfo.extract(req);
+        await ActividadLog.create({
+          usuario_id: req.user.id,
+          accion: 'enviar_recibo_vacacional_whatsapp',
+          modulo: 'curso_vacacional',
+          tabla_afectada: 'inscripcion_vacacional',
+          registro_id: parseInt(id, 10),
+          ip_address: reqInfo.ip,
+          user_agent: reqInfo.userAgent,
+          resultado: 'exitoso',
+          mensaje: `Recibo vacacional enviado por WhatsApp a ${telefonoDestino} (${inscripcion.codigo_grupo})`,
+        });
+      }
+
+      res.json({
+        success: true,
+        message: `Comprobante enviado exitosamente por WhatsApp (${telefonoDestino})`,
+      });
+    } catch (error) {
+      console.error('Error al enviar recibo vacacional por WhatsApp:', error);
+      res.status(500).json({
+        success: false,
+        message: 'Error al enviar recibo por WhatsApp: ' + error.message,
+      });
+    }
+  }
+
+  /**
+   * Diseño minimalista estilo media hoja (consistente con PagoMensualidadPDFController)
+   */
+  static async generatePDFContent(doc, inscripcion, inscripcionesGrupo = []) {
     const darkBlue = '#1e3a8a';
-    const lightBlue = '#3b82f6';
     const yellowBorder = '#fbbf24';
     const darkGray = '#1f2937';
     const lightGray = '#6b7280';
+    const green = '#10b981';
+    const amber = '#f59e0b';
 
-    // Función para dibujar marca de agua
-    const drawWatermark = () => {
-      const watermarkPath = path.join(__dirname, '../public/logo.png');
-      
-      if (fs.existsSync(watermarkPath)) {
-        try {
-          doc.save();
-          doc.opacity(0.08)
-             .image(watermarkPath, 140, 220, { 
-               width: 350,
-               height: 350,
-               align: 'center',
-               valign: 'center'
-             });
-          doc.restore();
-        } catch (error) {
-          console.log('No se pudo cargar la marca de agua:', error);
-        }
-      }
-    };
+    const cursos = inscripcionesGrupo.length > 0 ? inscripcionesGrupo : [inscripcion];
+    const montoTotal = Number(inscripcion.monto_pagado || 0);
+    const pagoVerificado = Boolean(inscripcion.pago_verificado);
 
-    drawWatermark();
-
-    // BORDE SUPERIOR DECORATIVO (Azul y Amarillo)
-    doc.rect(50, 40, 512, 8)
-       .fill(darkBlue);
-    
-    doc.rect(50, 48, 512, 3)
-       .fill(yellowBorder);
-
-    // LOGO Y ENCABEZADO
+    // ═══════════════════════════════════════════════════
+    // MARCA DE AGUA
+    // ═══════════════════════════════════════════════════
     const logoPath = path.join(__dirname, '../public/logo.png');
-    let logoExists = false;
+    const logoExiste = fs.existsSync(logoPath);
 
-    if (fs.existsSync(logoPath)) {
+    if (logoExiste) {
       try {
-        doc.image(logoPath, 60, 65, { width: 60, height: 60 });
-        logoExists = true;
+        doc.save();
+        doc.opacity(0.04).image(logoPath, 200, 80, { width: 180, height: 180 });
+        doc.restore();
       } catch (error) {
-        console.log('No se pudo cargar el logo:', error);
+        console.log('Marca de agua no cargada:', error.message);
       }
     }
 
-    const textStartX = logoExists ? 135 : 60;
+    // ═══════════════════════════════════════════════════
+    // HEADER ULTRA COMPACTO
+    // ═══════════════════════════════════════════════════
+    doc.rect(40, 30, 532, 4).fill(darkBlue);
+    doc.rect(40, 34, 532, 2).fill(yellowBorder);
 
-    doc.fontSize(11)
-       .font('Helvetica-Bold')
-       .fillColor(darkBlue)
-       .text('Unidad Educativa Particular', textStartX, 70);
+    let logoX = 50;
+    if (logoExiste) {
+      try {
+        doc.image(logoPath, 50, 42, { width: 28, height: 28 });
+        logoX = 85;
+      } catch (_) { }
+    }
 
-    doc.fontSize(11)
-       .text('La Voz de Cristo', textStartX, 88);
+    doc.fontSize(8).font('Helvetica-Bold').fillColor(darkBlue)
+      .text('U.E.P. La Voz de Cristo', logoX, 44);
+    doc.fontSize(6).font('Helvetica').fillColor(lightGray)
+      .text('Potosí - Bolivia | Cursos Vacacionales', logoX, 56);
 
-    doc.fontSize(9)
-       .font('Helvetica')
-       .fillColor(lightGray)
-       .text('Potosí - Bolivia', textStartX, 106);
+    const numeroRecibo = inscripcion.recibo_interno || inscripcion.codigo_pago || inscripcion.codigo_grupo;
+    doc.fontSize(7).font('Helvetica-Bold').fillColor('#ef4444')
+      .text(`N° ${numeroRecibo}`, 372, 44, { width: 200, align: 'right' });
 
-    // NÚMERO DE COMPROBANTE (Estilo similar a la imagen)
-    const numeroRecibo = inscripcion.recibo_interno || inscripcion.codigo_grupo;
-    doc.fontSize(10)
-       .font('Helvetica')
-       .fillColor('#ef4444')
-       .text(`N° ${numeroRecibo}`, 450, 70);
+    // ═══════════════════════════════════════════════════
+    // TÍTULO Y ESTADO COMPACTO
+    // ═══════════════════════════════════════════════════
+    let y = 76;
 
-    // TÍTULO PRINCIPAL
-    doc.fontSize(16)
-       .font('Helvetica-Bold')
-       .fillColor(darkBlue)
-       .text('COMPROBANTE DE INSCRIPCIÓN', 50, 145, { 
-         align: 'center', 
-         width: 512 
-       });
+    doc.fontSize(11).font('Helvetica-Bold').fillColor(darkBlue)
+      .text('COMPROBANTE DE INSCRIPCIÓN', 40, y, { align: 'center', width: 532 });
 
-    // Línea decorativa bajo el título
-    doc.moveTo(150, 170)
-       .lineTo(462, 170)
-       .lineWidth(2)
-       .strokeColor(yellowBorder)
-       .stroke();
+    y += 14;
 
-    let currentY = 195;
+    if (pagoVerificado) {
+      const textoBadge = inscripcion.paquete_nombre
+        ? `✓ PAGO VERIFICADO — ${inscripcion.paquete_nombre.toUpperCase()}`
+        : '✓ PAGO VERIFICADO';
+      doc.fontSize(7).font('Helvetica-Bold').fillColor(green)
+        .text(textoBadge, 40, y, { align: 'center', width: 532 });
+    } else {
+      doc.fontSize(7).font('Helvetica-Bold').fillColor(amber)
+        .text('PENDIENTE DE VERIFICACIÓN DE PAGO', 40, y, { align: 'center', width: 532 });
+    }
 
-    // SECCIÓN: FECHA Y MONTO
-    doc.fontSize(9)
-       .font('Helvetica')
-       .fillColor(lightGray)
-       .text('Fecha:', 60, currentY);
+    y += 12;
+    doc.moveTo(180, y).lineTo(432, y).lineWidth(1).strokeColor(yellowBorder).stroke();
+    y += 8;
 
-    doc.fontSize(10)
-       .font('Helvetica-Bold')
-       .fillColor(darkGray)
-       .text(new Date(inscripcion.created_at).toLocaleDateString('es-BO', {
-         day: '2-digit',
-         month: '2-digit', 
-         year: 'numeric'
-       }), 60, currentY + 15, { underline: true });
-
-    // Monto en la parte derecha con formato destacado
-    doc.fontSize(9)
-       .font('Helvetica')
-       .fillColor(lightGray)
-       .text('Monto:', 400, currentY);
-
-    const montoTexto = `Bs. ${parseFloat(inscripcion.monto_pagado).toFixed(2)}`;
-    doc.fontSize(14)
-       .font('Helvetica-Bold')
-       .fillColor(darkBlue)
-       .text(montoTexto, 400, currentY + 12);
-
-    // Dólares (si aplica)
-    doc.fontSize(9)
-       .font('Helvetica')
-       .fillColor(lightGray)
-       .text('', 500, currentY + 16);
-
-    currentY += 50;
-
-    // RECIBÍ DE
-    doc.fontSize(9)
-       .font('Helvetica')
-       .fillColor(lightGray)
-       .text('Recibí de:', 60, currentY);
-
-    doc.fontSize(11)
-       .font('Helvetica-Bold')
-       .fillColor(darkGray)
-       .text(inscripcion.nombre_tutor, 60, currentY + 15, { underline: true, width: 450 });
-
-    currentY += 45;
-
-    // LA SUMA DE
-    doc.fontSize(9)
-       .font('Helvetica')
-       .fillColor(lightGray)
-       .text('La suma de:', 60, currentY);
-
-    // Convertir el monto a texto (función auxiliar al final)
-    const montoEnTexto = this.numeroATexto(inscripcion.monto_pagado);
-    doc.fontSize(10)
-       .font('Helvetica-Bold')
-       .fillColor(darkGray)
-       .text(montoEnTexto, 60, currentY + 15, { 
-         underline: true, 
-         width: 480,
-         align: 'left'
-       });
-
-    currentY += 50;
-
-    // POR CONCEPTO DE
-    doc.fontSize(9)
-       .font('Helvetica')
-       .fillColor(lightGray)
-       .text('Por concepto de:', 60, currentY);
-
-    currentY += 15;
-
-    // Listar cursos inscritos
-    inscripcionesGrupo.forEach((insc, index) => {
-      doc.fontSize(10)
-         .font('Helvetica')
-         .fillColor(darkGray)
-         .text(`• ${insc.curso_nombre}`, 60, currentY, { 
-           underline: true,
-           width: 480 
-         });
-      currentY += 18;
+    // ═══════════════════════════════════════════════════
+    // FECHA Y MONTO EN UNA FILA
+    // ═══════════════════════════════════════════════════
+    const fechaBase = inscripcion.fecha_pago || inscripcion.created_at || new Date();
+    const fechaFormateada = new Date(fechaBase).toLocaleDateString('es-BO', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
     });
 
-    // Información adicional del periodo
-    if (inscripcion.periodo_nombre) {
-      doc.fontSize(9)
-         .font('Helvetica-Oblique')
-         .fillColor(lightGray)
-         .text(`Periodo: ${inscripcion.periodo_nombre} - ${inscripcion.periodo_tipo?.toUpperCase() || ''}`, 
-           60, currentY, { width: 480 });
-      currentY += 15;
-    }
+    doc.fontSize(7).font('Helvetica').fillColor(lightGray).text('Fecha:', 50, y);
+    doc.fontSize(8).font('Helvetica-Bold').fillColor(darkGray).text(fechaFormateada, 78, y);
 
-    // Método de pago
+    doc.fontSize(7).font('Helvetica').fillColor(lightGray).text('Monto:', 430, y);
+    doc.fontSize(9).font('Helvetica-Bold').fillColor(darkBlue)
+      .text(`Bs. ${montoTotal.toFixed(2)}`, 462, y);
+
+    y += 16;
+
+    // ═══════════════════════════════════════════════════
+    // RECIBÍ DE (TUTOR) Y ESTUDIANTE EN 2 COLUMNAS
+    // ═══════════════════════════════════════════════════
+    const nombreEstudiante = [
+      inscripcion.nombres,
+      inscripcion.apellido_paterno,
+      inscripcion.apellido_materno,
+    ].filter(Boolean).join(' ');
+
+    doc.fontSize(7).font('Helvetica').fillColor(lightGray).text('Recibí de (Tutor):', 50, y);
+    doc.fontSize(7).font('Helvetica').fillColor(lightGray).text('Estudiante:', 315, y);
+
+    y += 9;
+
+    doc.fontSize(8).font('Helvetica-Bold').fillColor(darkGray)
+      .text(inscripcion.nombre_tutor || 'N/D', 50, y, { width: 255, lineBreak: false, ellipsis: true });
+    doc.fontSize(8).font('Helvetica-Bold').fillColor(darkGray)
+      .text(nombreEstudiante || 'N/D', 315, y, { width: 257, lineBreak: false, ellipsis: true });
+
+    y += 10;
+
+    doc.fontSize(6.5).font('Helvetica').fillColor(lightGray)
+      .text(`Tel.: ${inscripcion.telefono_tutor || 'N/A'}`, 50, y, { width: 255, lineBreak: false, ellipsis: true });
+    doc.fontSize(6.5).font('Helvetica').fillColor(lightGray)
+      .text(`C.I.: ${inscripcion.ci || 'N/A'} | Grupo: ${inscripcion.codigo_grupo || 'N/A'}`, 315, y, { width: 257, lineBreak: false, ellipsis: true });
+
+    y += 14;
+
+    // ═══════════════════════════════════════════════════
+    // LA SUMA DE
+    // ═══════════════════════════════════════════════════
+    doc.fontSize(7).font('Helvetica').fillColor(lightGray).text('La suma de:', 50, y);
+    y += 9;
+    doc.fontSize(8).font('Helvetica-Bold').fillColor(darkGray)
+      .text(this.numeroATexto(montoTotal), 50, y, { width: 522, lineBreak: false, ellipsis: true });
+
+    y += 14;
+
+    // ═══════════════════════════════════════════════════
+    // POR CONCEPTO DE + TABLA COMPACTA DE CURSOS
+    // ═══════════════════════════════════════════════════
+    doc.fontSize(7).font('Helvetica').fillColor(lightGray).text('Por concepto de:', 50, y);
+    y += 9;
+
+    const conceptoPartes = ['Inscripción Cursos Vacacionales'];
+    if (inscripcion.periodo_nombre) conceptoPartes.push(inscripcion.periodo_nombre);
+    const conceptoTexto = inscripcion.paquete_nombre
+      ? `${conceptoPartes.join(' — ')} (${inscripcion.paquete_nombre})`
+      : conceptoPartes.join(' — ');
+
+    doc.fontSize(8).font('Helvetica-Bold').fillColor(darkGray)
+      .text(conceptoTexto, 50, y, { width: 522, lineBreak: false, ellipsis: true });
+
+    y += 13;
+
+    doc.fontSize(7).font('Helvetica-Bold').fillColor(lightGray)
+      .text('Curso', 55, y)
+      .text('Horario', 285, y)
+      .text('Código', 460, y);
+    y += 10;
+    doc.moveTo(50, y).lineTo(572, y).lineWidth(0.5).strokeColor('#e5e7eb').stroke();
+    y += 5;
+
+    cursos.forEach((item) => {
+      const horaIni = item.curso_hora_inicio ? item.curso_hora_inicio.toString().slice(0, 5) : '';
+      const horaFin = item.curso_hora_fin ? item.curso_hora_fin.toString().slice(0, 5) : '';
+      const horario = [item.curso_dias_semana, horaIni && horaFin ? `${horaIni}-${horaFin}` : '']
+        .filter(Boolean)
+        .join(' · ') || '—';
+
+      doc.fontSize(7).font('Helvetica-Bold').fillColor(darkGray)
+        .text(`• ${item.curso_nombre || 'Curso'}`, 55, y, { width: 225, lineBreak: false, ellipsis: true });
+      doc.fontSize(6.5).font('Helvetica').fillColor(darkGray)
+        .text(horario, 285, y, { width: 170, lineBreak: false, ellipsis: true });
+      doc.fontSize(6.5).font('Helvetica').fillColor(lightGray)
+        .text(item.codigo_inscripcion || '', 460, y, { width: 112, lineBreak: false, ellipsis: true });
+
+      y += 11;
+    });
+
+    y += 4;
+
+    // ═══════════════════════════════════════════════════
+    // MÉTODO DE PAGO
+    // ═══════════════════════════════════════════════════
     const metodoPagoTexto = {
-      'efectivo': 'Efectivo',
-      'qr': 'Código QR (SIP - Banco BISA)',
+      efectivo: 'Efectivo',
+      qr: 'QR (SIP - Banco BISA)',
     };
 
-    doc.fontSize(9)
-       .font('Helvetica')
-       .fillColor(lightGray)
-       .text(`Método de pago: ${metodoPagoTexto[inscripcion.metodo_pago] || inscripcion.metodo_pago || 'N/A'}`,
-         60, currentY);
-
+    const detallesPago = [`Método: ${metodoPagoTexto[inscripcion.metodo_pago] || inscripcion.metodo_pago || 'N/A'}`];
     if (inscripcion.numero_referencia) {
-      doc.text(` | N° Operación SIP: ${inscripcion.numero_referencia}`, { continued: true });
+      detallesPago.push(`N° Op. SIP: ${inscripcion.numero_referencia}`);
     } else if (inscripcion.recibo_interno) {
-      doc.text(` | Recibo: ${inscripcion.recibo_interno}`, { continued: true });
+      detallesPago.push(`Recibo: ${inscripcion.recibo_interno}`);
+    } else if (inscripcion.codigo_pago) {
+      detallesPago.push(`Cód. Pago: ${inscripcion.codigo_pago}`);
     }
 
-    currentY += 40;
+    doc.fontSize(6.5).font('Helvetica').fillColor(lightGray)
+      .text(detallesPago.join('  |  '), 50, y, { width: 522, lineBreak: false, ellipsis: true });
 
-    // SECCIÓN TOTALES (estilo similar a la imagen)
-    const totalBoxY = currentY;
-    
-    // Caja de Total
-    doc.rect(60, totalBoxY, 120, 35)
-       .strokeColor(lightGray)
-       .lineWidth(1)
-       .stroke();
+    y += 12;
 
-    doc.fontSize(9)
-       .font('Helvetica')
-       .fillColor(lightGray)
-       .text('Total', 75, totalBoxY + 8);
-    
-    doc.fontSize(11)
-       .font('Helvetica-Bold')
-       .fillColor(darkBlue)
-       .text(montoTexto, 75, totalBoxY + 20);
+    // ═══════════════════════════════════════════════════
+    // TOTALES EN CAJAS
+    // ═══════════════════════════════════════════════════
+    const boxWidth = 110;
+    const boxHeight = 25;
+    const boxY = y;
+    const montoPagado = pagoVerificado ? montoTotal : 0;
+    const saldoPendiente = Math.max(0, montoTotal - montoPagado);
 
-    // Caja de A cuenta
-    doc.rect(200, totalBoxY, 140, 35)
-       .strokeColor(lightGray)
-       .lineWidth(1)
-       .stroke();
+    doc.rect(50, boxY, boxWidth, boxHeight).strokeColor(lightGray).lineWidth(0.5).stroke();
+    doc.fontSize(7).font('Helvetica').fillColor(lightGray).text('Total', 60, boxY + 5);
+    doc.fontSize(9).font('Helvetica-Bold').fillColor(darkBlue)
+      .text(`Bs. ${montoTotal.toFixed(2)}`, 60, boxY + 14);
 
-    doc.fontSize(9)
-       .font('Helvetica')
-       .fillColor(lightGray)
-       .text('A cuenta', 215, totalBoxY + 8);
-    
-    doc.fontSize(11)
-       .font('Helvetica-Bold')
-       .fillColor(darkGray)
-       .text(montoTexto, 215, totalBoxY + 20);
+    doc.rect(175, boxY, boxWidth, boxHeight).strokeColor(lightGray).lineWidth(0.5).stroke();
+    doc.fontSize(7).font('Helvetica').fillColor(lightGray).text('Pagado', 185, boxY + 5);
+    doc.fontSize(9).font('Helvetica-Bold').fillColor(darkGray)
+      .text(`Bs. ${montoPagado.toFixed(2)}`, 185, boxY + 14);
 
-    // Caja de Saldo
-    doc.rect(360, totalBoxY, 140, 35)
-       .strokeColor(lightGray)
-       .lineWidth(1)
-       .stroke();
+    doc.rect(300, boxY, boxWidth, boxHeight).strokeColor(lightGray).lineWidth(0.5).stroke();
+    doc.fontSize(7).font('Helvetica').fillColor(lightGray).text('Saldo', 310, boxY + 5);
+    doc.fontSize(9).font('Helvetica-Bold').fillColor(saldoPendiente === 0 ? green : amber)
+      .text(`Bs. ${saldoPendiente.toFixed(2)}`, 310, boxY + 14);
 
-    doc.fontSize(9)
-       .font('Helvetica')
-       .fillColor(lightGray)
-       .text('Saldo', 375, totalBoxY + 8);
-    
-    doc.fontSize(11)
-       .font('Helvetica-Bold')
-       .fillColor('#10b981')
-       .text('Bs. 0.00', 375, totalBoxY + 20);
+    y = boxY + boxHeight + 12;
 
-    currentY = totalBoxY + 65;
+    // ═══════════════════════════════════════════════════
+    // FIRMAS COMPACTAS
+    // ═══════════════════════════════════════════════════
+    const firmaY = y;
 
-    // DATOS DEL ESTUDIANTE
-    doc.fontSize(9)
-       .font('Helvetica-Bold')
-       .fillColor(darkBlue)
-       .text('DATOS DEL ESTUDIANTE', 60, currentY);
+    // Lado izquierdo - Tutor
+    doc.fontSize(6).font('Helvetica-Oblique').fillColor(lightGray)
+      .text('ENTREGUÉ CONFORME', 70, firmaY);
+    doc.moveTo(70, firmaY + 26).lineTo(200, firmaY + 26).lineWidth(0.5).strokeColor(darkGray).stroke();
+    doc.fontSize(6).font('Helvetica').fillColor(lightGray).text('Tutor:', 70, firmaY + 31);
+    doc.fontSize(7).font('Helvetica-Bold').fillColor(darkGray)
+      .text(inscripcion.nombre_tutor || 'N/D', 92, firmaY + 31, { width: 120, lineBreak: false, ellipsis: true });
+    doc.fontSize(6).font('Helvetica').fillColor(lightGray).text('Tel.:', 70, firmaY + 42);
+    doc.fontSize(7).font('Helvetica-Bold').fillColor(darkGray)
+      .text(inscripcion.telefono_tutor || 'N/A', 92, firmaY + 42, { width: 120, lineBreak: false, ellipsis: true });
 
-    currentY += 15;
+    // Lado derecho - Institución / Verificación
+    doc.fontSize(6).font('Helvetica-Oblique').fillColor(lightGray)
+      .text('RECIBÍ CONFORME', 380, firmaY);
+    doc.moveTo(380, firmaY + 26).lineTo(510, firmaY + 26).lineWidth(0.5).strokeColor(darkGray).stroke();
 
-    doc.fontSize(9)
-       .font('Helvetica')
-       .fillColor(lightGray)
-       .text('Nombre y Apellido:', 60, currentY);
+    if (inscripcion.metodo_pago === 'qr') {
+      doc.fontSize(7).font('Helvetica-Bold').fillColor(darkBlue)
+        .text('Pago Digital SIP (Banco BISA)', 380, firmaY + 31, { width: 150, lineBreak: false });
+      doc.fontSize(6).font('Helvetica').fillColor(pagoVerificado ? green : amber)
+        .text(pagoVerificado ? 'Verificación Automática' : 'Pendiente de confirmación', 380, firmaY + 42);
+    } else {
+      doc.fontSize(7).font('Helvetica-Bold').fillColor(darkGray)
+        .text('U.E.P. La Voz de Cristo', 380, firmaY + 31, { width: 150, lineBreak: false });
+      doc.fontSize(6).font('Helvetica').fillColor(lightGray)
+        .text('Administración / Caja', 380, firmaY + 42);
+    }
 
-    doc.fontSize(10)
-       .font('Helvetica-Bold')
-       .fillColor(darkGray)
-       .text(`${inscripcion.nombres} ${inscripcion.apellido_paterno} ${inscripcion.apellido_materno || ''}`.trim(), 
-         170, currentY, { width: 330 });
+    // ═══════════════════════════════════════════════════
+    // PIE DE PÁGINA COMPACTO (MEDIA HOJA)
+    // ═══════════════════════════════════════════════════
+    const footerY = Math.max(380, firmaY + 58);
 
-    currentY += 20;
+    doc.fontSize(5.5).font('Helvetica').fillColor(lightGray)
+      .text(
+        `Cursos Vacacionales | Generado: ${new Date().toLocaleDateString('es-BO')} ${new Date().toLocaleTimeString('es-BO', { hour: '2-digit', minute: '2-digit' })}`,
+        40,
+        footerY,
+        { align: 'center', width: 532 }
+      );
 
-    doc.fontSize(9)
-       .font('Helvetica')
-       .fillColor(lightGray)
-       .text('C.I.:', 60, currentY);
-
-    doc.fontSize(10)
-       .font('Helvetica-Bold')
-       .fillColor(darkGray)
-       .text(inscripcion.ci || 'N/A', 170, currentY);
-
-    currentY += 45;
-
-    // FIRMAS
-    const firmaY = currentY > 620 ? currentY : 620;
-
-    // Sección ENTREGUÉ CONFORME
-    doc.fontSize(8)
-       .font('Helvetica-Oblique')
-       .fillColor(lightGray)
-       .text('ENTREGUÉ CONFORME', 80, firmaY);
-
-    doc.moveTo(80, firmaY + 40)
-       .lineTo(240, firmaY + 40)
-       .lineWidth(1)
-       .strokeColor(darkGray)
-       .stroke();
-
-    doc.fontSize(8)
-       .font('Helvetica')
-       .fillColor(lightGray)
-       .text('Nombre y Apellido:', 80, firmaY + 45);
-    doc.fontSize(8)
-       .font('Helvetica-Bold')
-       .fillColor(darkGray)
-       .text("Patricia Ramírez Villca", 80, firmaY + 56, { width: 160 });
-
-    doc.fontSize(7)
-       .text('C.I.: 5070770', 80, firmaY + 68);
-
-    // Sección RECIBÍ CONFORME
-    doc.fontSize(8)
-       .font('Helvetica-Oblique')
-       .fillColor(lightGray)
-       .text('RECIBÍ CONFORME', 360, firmaY);
-
-    doc.moveTo(360, firmaY + 40)
-       .lineTo(520, firmaY + 40)
-       .lineWidth(1)
-       .strokeColor(darkGray)
-       .stroke();
-
-    doc.fontSize(8)
-       .font('Helvetica')
-       .fillColor(lightGray)
-       .text('Nombre y Apellido:', 360, firmaY + 45);
-
-    doc.fontSize(8)
-       .font('Helvetica-Bold')
-       .fillColor(darkGray)
-       .text(inscripcion.nombre_tutor, 360, firmaY + 56, { width: 160 });
-
-    doc.fontSize(7)
-       .font('Helvetica')
-       .fillColor(lightGray)
-       .text(`Tel.: ${inscripcion.telefono_tutor || ''}`, 360, firmaY + 68);
-
-    // PIE DE PÁGINA
-    const footerY = 730;
-
-    doc.fontSize(7)
-       .font('Helvetica')
-       .fillColor(lightGray)
-       .text(
-         `Documento generado el ${new Date().toLocaleDateString('es-BO', { 
-           day: '2-digit', 
-           month: 'long', 
-           year: 'numeric' 
-         })} a las ${new Date().toLocaleTimeString('es-BO', { 
-           hour: '2-digit', 
-           minute: '2-digit' 
-         })}`,
-         50,
-         footerY,
-         { align: 'center', width: 512 }
-       );
-
-    // Borde inferior decorativo
-    doc.rect(50, 750, 512, 3)
-       .fill(yellowBorder);
-    
-    doc.rect(50, 753, 512, 8)
-       .fill(darkBlue);
+    doc.rect(40, footerY + 12, 532, 2).fill(yellowBorder);
+    doc.rect(40, footerY + 14, 532, 4).fill(darkBlue);
   }
 
-  // Función auxiliar para convertir números a texto
-  static numeroATexto(numero) {
+  static enteroATexto(entero) {
     const unidades = ['', 'UNO', 'DOS', 'TRES', 'CUATRO', 'CINCO', 'SEIS', 'SIETE', 'OCHO', 'NUEVE'];
     const especiales = ['DIEZ', 'ONCE', 'DOCE', 'TRECE', 'CATORCE', 'QUINCE', 'DIECISÉIS', 'DIECISIETE', 'DIECIOCHO', 'DIECINUEVE'];
     const decenas = ['', '', 'VEINTE', 'TREINTA', 'CUARENTA', 'CINCUENTA', 'SESENTA', 'SETENTA', 'OCHENTA', 'NOVENTA'];
     const centenas = ['', 'CIENTO', 'DOSCIENTOS', 'TRESCIENTOS', 'CUATROCIENTOS', 'QUINIENTOS', 'SEISCIENTOS', 'SETECIENTOS', 'OCHOCIENTOS', 'NOVECIENTOS'];
 
-    const entero = Math.floor(numero);
-    const decimal = Math.round((numero - entero) * 100);
-
-    let texto = '';
-
-    if (entero === 0) {
-      texto = 'CERO';
-    } else if (entero === 100) {
-      texto = 'CIEN';
-    } else if (entero < 10) {
-      texto = unidades[entero];
-    } else if (entero < 20) {
-      texto = especiales[entero - 10];
-    } else if (entero < 100) {
+    if (entero === 0) return 'CERO';
+    if (entero === 100) return 'CIEN';
+    if (entero < 10) return unidades[entero];
+    if (entero < 20) return especiales[entero - 10];
+    if (entero < 100) {
       const dec = Math.floor(entero / 10);
       const uni = entero % 10;
-      texto = decenas[dec];
-      if (uni > 0) {
-        texto += (entero < 30 && entero > 20) ? 'I' : ' Y ';
-        texto += unidades[uni];
-      }
-    } else if (entero < 1000) {
+      if (uni === 0) return decenas[dec];
+      if (entero > 20 && entero < 30) return `VEINTI${unidades[uni]}`;
+      return `${decenas[dec]} Y ${unidades[uni]}`;
+    }
+    if (entero < 1000) {
       const cen = Math.floor(entero / 100);
       const resto = entero % 100;
-      texto = centenas[cen];
-      if (resto > 0) {
-        texto += ' ' + this.numeroATexto(resto).split(' ')[0];
-      }
-    } else if (entero < 1000000) {
+      return resto > 0 ? `${centenas[cen]} ${this.enteroATexto(resto)}` : centenas[cen];
+    }
+    if (entero < 1000000) {
       const miles = Math.floor(entero / 1000);
       const resto = entero % 1000;
-      if (miles === 1) {
-        texto = 'MIL';
-      } else {
-        texto = this.numeroATexto(miles).split(' ')[0] + ' MIL';
-      }
-      if (resto > 0) {
-        texto += ' ' + this.numeroATexto(resto).split(' ')[0];
-      }
+      const prefix = miles === 1 ? 'MIL' : `${this.enteroATexto(miles)} MIL`;
+      return resto > 0 ? `${prefix} ${this.enteroATexto(resto)}` : prefix;
     }
+    return String(entero);
+  }
 
-    texto = `${texto} BOLIVIANOS ${decimal.toString().padStart(2, '0')}/100`;
-    
-    return texto;
+  // Función auxiliar para convertir números a texto
+  static numeroATexto(numero) {
+    const monto = Number(numero) || 0;
+    const entero = Math.floor(monto);
+    const decimal = Math.round((monto - entero) * 100);
+    return `${this.enteroATexto(entero)} BOLIVIANOS ${decimal.toString().padStart(2, '0')}/100`;
   }
 }
 

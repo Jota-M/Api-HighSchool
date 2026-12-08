@@ -4,6 +4,7 @@ import { pool } from '../db/pool.js';
 import { InscripcionVacacional } from '../models/CursoVacacional.js';
 import ActividadLog from '../models/actividadLog.js';
 import RequestInfo from '../utils/requestInfo.js';
+import whatsappService from '../utils/whatsappService.js';
 import QRCode from 'qrcode';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -126,6 +127,135 @@ class CertificadoVacacionalController {
           message: 'Error al generar preview: ' + error.message
         });
       }
+    }
+  }
+
+  /**
+   * Genera el buffer PDF del certificado en memoria para envío por WhatsApp o descarga
+   */
+  static async generarBufferCertificado(inscripcionId) {
+    const inscripcion = await InscripcionVacacional.findById(inscripcionId);
+
+    if (!inscripcion) {
+      return { errorStatus: 404, message: 'Inscripción no encontrada' };
+    }
+
+    if (inscripcion.estado !== 'completado') {
+      return {
+        errorStatus: 400,
+        message: 'Solo se pueden generar certificados para cursos completados',
+      };
+    }
+
+    const buffer = await new Promise((resolve, reject) => {
+      const doc = new PDFDocument({
+        size: 'A4',
+        layout: 'landscape',
+        margins: { top: 30, bottom: 30, left: 30, right: 30 },
+      });
+      const chunks = [];
+
+      doc.on('data', (chunk) => chunks.push(chunk));
+      doc.on('end', () => resolve(Buffer.concat(chunks)));
+      doc.on('error', reject);
+
+      CertificadoVacacionalController.generarContenidoCertificado(doc, inscripcion)
+        .then(() => doc.end())
+        .catch(reject);
+    });
+
+    const nombres = (inscripcion.nombres || 'Estudiante').trim().replace(/\s+/g, '_');
+    const apellido = (inscripcion.apellido_paterno || '').trim().replace(/\s+/g, '_');
+    const fileName = `Certificado_${nombres}_${apellido}_${inscripcion.codigo_inscripcion}.pdf`;
+
+    return { buffer, fileName, inscripcion };
+  }
+
+  /**
+   * Envía el certificado oficial en formato PDF vía WhatsApp al tutor
+   * POST /api/cursos-vacacionales/inscripciones/:id/certificado/enviar-whatsapp
+   */
+  static async enviarCertificadoWhatsApp(req, res) {
+    try {
+      const { id } = req.params;
+      const { telefono } = req.body || {};
+
+      const resultadoPdf = await CertificadoVacacionalController.generarBufferCertificado(id);
+      if (resultadoPdf.errorStatus) {
+        return res.status(resultadoPdf.errorStatus).json({
+          success: false,
+          message: resultadoPdf.message,
+        });
+      }
+
+      const { buffer, fileName, inscripcion } = resultadoPdf;
+      const telefonoDestino = (telefono || inscripcion.telefono_tutor || '').toString().trim();
+
+      if (!telefonoDestino) {
+        return res.status(400).json({
+          success: false,
+          message: 'La inscripción no tiene un número de teléfono / WhatsApp del tutor registrado',
+        });
+      }
+
+      const estudiante = [inscripcion.nombres, inscripcion.apellido_paterno, inscripcion.apellido_materno]
+        .filter(Boolean)
+        .join(' ');
+      const frontendBaseUrl = process.env.FRONTEND_URL || 'https://uepclavozdecristo.site';
+      const urlVerificacion = `${frontendBaseUrl}/verificar-certificado/${inscripcion.codigo_inscripcion}`;
+
+      const caption = [
+        '🎓 *¡Felicidades! Certificado de Curso Vacacional*',
+        '*U.E.P. La Voz de Cristo*',
+        '',
+        `👤 *Estudiante:* ${estudiante}`,
+        `📚 *Curso:* ${inscripcion.curso_nombre}`,
+        inscripcion.periodo_nombre ? `📅 *Periodo:* ${inscripcion.periodo_nombre}` : null,
+        `🔖 *Código:* ${inscripcion.codigo_inscripcion}`,
+        '',
+        'Adjuntamos el certificado oficial en formato PDF.',
+        `🔗 *Verificar autenticidad:* ${urlVerificacion}`,
+      ].filter((line) => line !== null).join('\n');
+
+      const resultado = await whatsappService.enviarDocumento({
+        to: telefonoDestino,
+        documentUrlOrBase64: buffer.toString('base64'),
+        fileName,
+        caption,
+      });
+
+      if (!resultado.success) {
+        return res.status(500).json({
+          success: false,
+          message: resultado.error || 'No se pudo enviar el certificado por WhatsApp',
+        });
+      }
+
+      if (req.user) {
+        const reqInfo = RequestInfo.extract(req);
+        await ActividadLog.create({
+          usuario_id: req.user.id,
+          accion: 'enviar_certificado_vacacional_whatsapp',
+          modulo: 'curso_vacacional',
+          tabla_afectada: 'inscripcion_vacacional',
+          registro_id: parseInt(id, 10),
+          ip_address: reqInfo.ip,
+          user_agent: reqInfo.userAgent,
+          resultado: 'exitoso',
+          mensaje: `Certificado vacacional enviado por WhatsApp a ${telefonoDestino} (${inscripcion.codigo_inscripcion})`,
+        });
+      }
+
+      res.json({
+        success: true,
+        message: `Certificado enviado exitosamente por WhatsApp (${telefonoDestino})`,
+      });
+    } catch (error) {
+      console.error('Error al enviar certificado por WhatsApp:', error);
+      res.status(500).json({
+        success: false,
+        message: 'Error al enviar certificado por WhatsApp: ' + error.message,
+      });
     }
   }
 
@@ -480,7 +610,7 @@ class CertificadoVacacionalController {
 
     // QR a la derecha con marco azul-amarillo
     try {
-      const urlVerificacion = `${process.env.FRONTEND_URL || 'https://lavozdecristo.edu.bo'}/verificar-certificado/${inscripcion.codigo_inscripcion}`;
+      const urlVerificacion = `${process.env.FRONTEND_URL || 'https://uepclavozdecristo.site'}/verificar-certificado/${inscripcion.codigo_inscripcion}`;
       
       const qrBuffer = await QRCode.toBuffer(urlVerificacion, {
         width: 50,

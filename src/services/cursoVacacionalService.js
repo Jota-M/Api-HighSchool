@@ -2,6 +2,8 @@
 import { pool } from '../db/pool.js';
 import { PeriodoVacacional, CursoVacacional, PagoVacacional, InscripcionVacacional } from '../models/CursoVacacional.js';
 import { inhabilitarQR } from './sipService.js';
+import whatsappService from '../utils/whatsappService.js';
+import InscripcionVacacionalPDFController from '../controllers/inscripcionVacacionalPDFController.js';
 
 function normalizarDias(diasSemana) {
   if (!diasSemana) return [];
@@ -491,6 +493,11 @@ class CursoVacacionalService {
       await InscripcionVacacional.marcarPagadoPorGrupo(pago.codigo_grupo, verificadoPor, client);
 
       await client.query('COMMIT');
+
+      // Envío automático no bloqueante del comprobante PDF por WhatsApp al tutor
+      CursoVacacionalService.notificarPagoConfirmadoWhatsApp(pago.codigo_grupo)
+        .catch((err) => console.error('[VacacionalWhatsApp] Error en notificación QR:', err.message));
+
       return {
         encontrado: true,
         valido: true,
@@ -581,6 +588,49 @@ class CursoVacacionalService {
     }
 
     return { liberados };
+  }
+
+  /**
+   * Envía de forma no bloqueante el comprobante PDF por WhatsApp al tutor cuando el pago ha sido confirmado.
+   */
+  static async notificarPagoConfirmadoWhatsApp(codigo_grupo) {
+    try {
+      const resultadoPdf = await InscripcionVacacionalPDFController.generarBufferPDFPorGrupo(codigo_grupo);
+      if (!resultadoPdf) {
+        console.warn(`[VacacionalWhatsApp] Grupo ${codigo_grupo} sin datos para generar recibo`);
+        return { skipped: true, reason: 'not_found' };
+      }
+
+      const { buffer, fileName, inscripcion, inscripcionesGrupo } = resultadoPdf;
+      const telefono = (inscripcion.telefono_tutor || '').toString().trim();
+      if (!telefono) {
+        console.warn(`[VacacionalWhatsApp] Grupo ${codigo_grupo} sin telefono_tutor`);
+        return { skipped: true, reason: 'no_phone' };
+      }
+
+      const caption = InscripcionVacacionalPDFController.construirCaptionWhatsApp(
+        inscripcion,
+        inscripcionesGrupo
+      );
+
+      const resultado = await whatsappService.enviarDocumento({
+        to: telefono,
+        documentUrlOrBase64: buffer.toString('base64'),
+        fileName,
+        caption,
+      });
+
+      if (!resultado.success) {
+        console.warn(`[VacacionalWhatsApp] Falló envío para ${codigo_grupo} (${telefono}): ${resultado.error}`);
+      } else {
+        console.log(`✅ [VacacionalWhatsApp] Comprobante enviado para grupo ${codigo_grupo} -> ${telefono}`);
+      }
+
+      return resultado;
+    } catch (error) {
+      console.error(`[VacacionalWhatsApp] Error inesperado al notificar grupo ${codigo_grupo}:`, error.message);
+      return { success: false, error: error.message };
+    }
   }
 }
 
