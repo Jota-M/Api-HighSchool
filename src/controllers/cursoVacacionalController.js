@@ -1,18 +1,31 @@
 // controllers/cursoVacacionalController.js
 import { pool } from '../db/pool.js';
-import { PaqueteVacacional, PeriodoVacacional, CursoVacacional, InscripcionVacacional } from '../models/CursoVacacional.js';
+import { PaqueteVacacional, PeriodoVacacional, CursoVacacional, PagoVacacional, InscripcionVacacional } from '../models/CursoVacacional.js';
+import CursoVacacionalService from '../services/cursoVacacionalService.js';
+import { generarQR, consultarEstado, inhabilitarQR, formatearFechaSIP, truncarGlosa } from '../services/sipService.js';
 import ActividadLog from '../models/actividadLog.js';
 import RequestInfo from '../utils/requestInfo.js';
 import UploadImage from '../utils/uploadImage.js';
 
+const CALLBACK_URL = process.env.CALLBACK_URL || 'https://api-highschool-5ujz.onrender.com';
+const EXPIRACION_QR_MINUTOS = 30;
+
 class CursoVacacionalController {
   // ==========================================
-  // PAQUETES VACACIONALES (NUEVO)
+  // PAQUETES VACACIONALES
   // ==========================================
 
   static async listarPaquetes(req, res) {
     try {
-      const paquetes = await PaqueteVacacional.findAll();
+      const esPublico = req.path.startsWith('/publico');
+      const { search, activo, periodo_vacacional_id } = req.query;
+
+      const paquetes = await PaqueteVacacional.findAll({
+        soloActivos: esPublico,
+        search,
+        periodo_vacacional_id: periodo_vacacional_id ? parseInt(periodo_vacacional_id, 10) : undefined,
+        activo: activo === 'true' ? true : activo === 'false' ? false : undefined,
+      });
 
       res.json({
         success: true,
@@ -30,8 +43,11 @@ class CursoVacacionalController {
   static async obtenerPaquete(req, res) {
     try {
       const { id } = req.params;
+      const esPublico = req.path.startsWith('/publico');
 
-      const paquete = await PaqueteVacacional.findById(id);
+      const paquete = await PaqueteVacacional.findById(id, {
+        incluirInactivos: !esPublico
+      });
       if (!paquete) {
         return res.status(404).json({
           success: false,
@@ -48,6 +64,214 @@ class CursoVacacionalController {
       res.status(500).json({
         success: false,
         message: 'Error al obtener paquete: ' + error.message
+      });
+    }
+  }
+
+  static async crearPaquete(req, res) {
+    try {
+      const { periodo_vacacional_id, nombre, cantidad_cursos, precio, descripcion, activo } = req.body;
+
+      if (!periodo_vacacional_id) {
+        return res.status(400).json({
+          success: false,
+          message: 'El periodo vacacional es obligatorio'
+        });
+      }
+
+      const periodoExiste = await PeriodoVacacional.findById(periodo_vacacional_id);
+      if (!periodoExiste) {
+        return res.status(404).json({
+          success: false,
+          message: 'Periodo vacacional no encontrado'
+        });
+      }
+
+      if (!nombre || !nombre.trim()) {
+        return res.status(400).json({
+          success: false,
+          message: 'El nombre del paquete es obligatorio'
+        });
+      }
+
+      const cantidad = parseInt(cantidad_cursos, 10);
+      if (isNaN(cantidad) || cantidad <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'La cantidad de cursos debe ser mayor a 0'
+        });
+      }
+
+      const precioNum = parseFloat(precio);
+      if (isNaN(precioNum) || precioNum < 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'El precio debe ser mayor o igual a 0'
+        });
+      }
+
+      const paquete = await PaqueteVacacional.create({
+        periodo_vacacional_id,
+        nombre,
+        cantidad_cursos: cantidad,
+        precio: precioNum,
+        descripcion,
+        activo
+      });
+
+      const reqInfo = RequestInfo.extract(req);
+      await ActividadLog.create({
+        usuario_id: req.user.id,
+        accion: 'crear_paquete_vacacional',
+        modulo: 'curso_vacacional',
+        tabla_afectada: 'paquete_vacacional',
+        registro_id: paquete.id,
+        datos_nuevos: paquete,
+        ip_address: reqInfo.ip,
+        user_agent: reqInfo.userAgent,
+        resultado: 'exitoso',
+        mensaje: `Paquete vacacional creado: ${paquete.nombre} (${paquete.cantidad_cursos} cursos - Bs. ${paquete.precio})`
+      });
+
+      res.status(201).json({
+        success: true,
+        message: 'Paquete vacacional creado exitosamente',
+        data: paquete
+      });
+    } catch (error) {
+      console.error('Error al crear paquete:', error);
+      res.status(500).json({
+        success: false,
+        message: 'Error al crear paquete: ' + error.message
+      });
+    }
+  }
+
+  static async actualizarPaquete(req, res) {
+    try {
+      const { id } = req.params;
+      const { periodo_vacacional_id, nombre, cantidad_cursos, precio, descripcion, activo } = req.body;
+
+      const paqueteExistente = await PaqueteVacacional.findById(id, { incluirInactivos: true });
+      if (!paqueteExistente) {
+        return res.status(404).json({
+          success: false,
+          message: 'Paquete no encontrado'
+        });
+      }
+
+      if (periodo_vacacional_id !== undefined) {
+        const periodoExiste = await PeriodoVacacional.findById(periodo_vacacional_id);
+        if (!periodoExiste) {
+          return res.status(404).json({
+            success: false,
+            message: 'Periodo vacacional no encontrado'
+          });
+        }
+      }
+
+      if (nombre !== undefined && !nombre.trim()) {
+        return res.status(400).json({
+          success: false,
+          message: 'El nombre del paquete no puede estar vacío'
+        });
+      }
+
+      if (cantidad_cursos !== undefined) {
+        const cantidad = parseInt(cantidad_cursos, 10);
+        if (isNaN(cantidad) || cantidad <= 0) {
+          return res.status(400).json({
+            success: false,
+            message: 'La cantidad de cursos debe ser mayor a 0'
+          });
+        }
+      }
+
+      if (precio !== undefined) {
+        const precioNum = parseFloat(precio);
+        if (isNaN(precioNum) || precioNum < 0) {
+          return res.status(400).json({
+            success: false,
+            message: 'El precio debe ser mayor o igual a 0'
+          });
+        }
+      }
+
+      const paqueteActualizado = await PaqueteVacacional.update(id, {
+        periodo_vacacional_id,
+        nombre,
+        cantidad_cursos,
+        precio,
+        descripcion: descripcion !== undefined ? descripcion : paqueteExistente.descripcion,
+        activo
+      });
+
+      const reqInfo = RequestInfo.extract(req);
+      await ActividadLog.create({
+        usuario_id: req.user.id,
+        accion: 'actualizar_paquete_vacacional',
+        modulo: 'curso_vacacional',
+        tabla_afectada: 'paquete_vacacional',
+        registro_id: parseInt(id, 10),
+        datos_anteriores: paqueteExistente,
+        datos_nuevos: paqueteActualizado,
+        ip_address: reqInfo.ip,
+        user_agent: reqInfo.userAgent,
+        resultado: 'exitoso',
+        mensaje: `Paquete vacacional actualizado: ${paqueteActualizado.nombre}`
+      });
+
+      res.json({
+        success: true,
+        message: 'Paquete vacacional actualizado exitosamente',
+        data: paqueteActualizado
+      });
+    } catch (error) {
+      console.error('Error al actualizar paquete:', error);
+      res.status(500).json({
+        success: false,
+        message: 'Error al actualizar paquete: ' + error.message
+      });
+    }
+  }
+
+  static async eliminarPaquete(req, res) {
+    try {
+      const { id } = req.params;
+
+      const paquete = await PaqueteVacacional.findById(id, { incluirInactivos: true });
+      if (!paquete) {
+        return res.status(404).json({
+          success: false,
+          message: 'Paquete no encontrado'
+        });
+      }
+
+      await PaqueteVacacional.softDelete(id);
+
+      const reqInfo = RequestInfo.extract(req);
+      await ActividadLog.create({
+        usuario_id: req.user.id,
+        accion: 'eliminar_paquete_vacacional',
+        modulo: 'curso_vacacional',
+        tabla_afectada: 'paquete_vacacional',
+        registro_id: parseInt(id, 10),
+        datos_anteriores: paquete,
+        ip_address: reqInfo.ip,
+        user_agent: reqInfo.userAgent,
+        resultado: 'exitoso',
+        mensaje: `Paquete vacacional eliminado: ${paquete.nombre}`
+      });
+
+      res.json({
+        success: true,
+        message: 'Paquete vacacional eliminado exitosamente'
+      });
+    } catch (error) {
+      console.error('Error al eliminar paquete:', error);
+      res.status(500).json({
+        success: false,
+        message: 'Error al eliminar paquete: ' + error.message
       });
     }
   }
@@ -630,287 +854,614 @@ class CursoVacacionalController {
   }
 
   // ==========================================
-  // INSCRIPCIONES CON PAQUETES (ACTUALIZADO)
+  // INSCRIPCIONES CON PAQUETES (SIP QR + EFECTIVO)
   // ==========================================
 
+  static async inscribir(req, res) {
+    const client = await pool.connect();
 
-static async inscribir(req, res) {
-  const client = await pool.connect();
-  let comprobante_url = null;
-
-  try {
-    await client.query('BEGIN');
-
-    let cursos;
     try {
-      cursos = typeof req.body.cursos === 'string' 
-        ? JSON.parse(req.body.cursos) 
-        : req.body.cursos;
-    } catch (error) {
-      await client.query('ROLLBACK');
-      return res.status(400).json({
-        success: false,
-        message: 'El formato del campo "cursos" es inválido'
-      });
-    }
+      await client.query('BEGIN');
 
-    const {
-      paquete_id,
-      nombres, apellido_paterno, apellido_materno,
-      fecha_nacimiento, ci, genero, telefono, email, nombre_tutor,
-      telefono_tutor, email_tutor, parentesco_tutor, monto_pagado,
-      metodo_pago, // NUEVO
-      numero_comprobante, 
-      observaciones_pago, // NUEVO
-      fecha_pago, 
-      observaciones
-    } = req.body;
-
-    // Validaciones básicas
-    if (!cursos || !Array.isArray(cursos) || cursos.length === 0) {
-      await client.query('ROLLBACK');
-      return res.status(400).json({
-        success: false,
-        message: 'Debe seleccionar al menos un curso'
-      });
-    }
-
-    if (!nombres || !apellido_paterno || !fecha_nacimiento ||
-        !nombre_tutor || !telefono_tutor || !monto_pagado) {
-      await client.query('ROLLBACK');
-      return res.status(400).json({
-        success: false,
-        message: 'Faltan datos obligatorios'
-      });
-    }
-
-    // Validar método de pago
-    const metodosValidos = ['transferencia', 'efectivo', 'qr', 'tarjeta'];
-    const metodo = metodo_pago || 'transferencia';
-    
-    if (!metodosValidos.includes(metodo)) {
-      await client.query('ROLLBACK');
-      return res.status(400).json({
-        success: false,
-        message: 'Método de pago inválido'
-      });
-    }
-
-    // Validaciones según método de pago
-    if (metodo === 'transferencia' || metodo === 'qr') {
-      if (!numero_comprobante) {
+      let cursos;
+      try {
+        cursos = typeof req.body.cursos === 'string'
+          ? JSON.parse(req.body.cursos)
+          : req.body.cursos;
+      } catch {
         await client.query('ROLLBACK');
         return res.status(400).json({
           success: false,
-          message: 'El número de comprobante es obligatorio para transferencias/QR'
-        });
-      }
-      
-      if (!req.file) {
-        await client.query('ROLLBACK');
-        return res.status(400).json({
-          success: false,
-          message: 'Debe adjuntar el comprobante de pago'
-        });
-      }
-    }
-
-    // Para pagos en efectivo, validar que sea usuario autenticado (admin)
-    if (metodo === 'efectivo' && !req.user) {
-      await client.query('ROLLBACK');
-      return res.status(401).json({
-        success: false,
-        message: 'Los pagos en efectivo solo pueden ser registrados por administradores'
-      });
-    }
-
-    // Validar paquete si se proporcionó
-    if (paquete_id) {
-      const paquete = await PaqueteVacacional.findById(paquete_id);
-      if (!paquete) {
-        await client.query('ROLLBACK');
-        return res.status(404).json({
-          success: false,
-          message: 'Paquete no encontrado'
+          message: 'El formato del campo "cursos" es inválido'
         });
       }
 
-      if (cursos.length !== paquete.cantidad_cursos) {
-        await client.query('ROLLBACK');
-        return res.status(400).json({
-          success: false,
-          message: `El paquete requiere exactamente ${paquete.cantidad_cursos} cursos`
-        });
-      }
-    }
-
-    // Verificar disponibilidad de todos los cursos
-    for (const curso_id of cursos) {
-      const curso = await CursoVacacional.findById(curso_id);
-      if (!curso) {
-        await client.query('ROLLBACK');
-        return res.status(404).json({
-          success: false,
-          message: `Curso con ID ${curso_id} no encontrado`
-        });
-      }
-
-      const disponibilidad = await CursoVacacional.checkDisponibilidad(curso_id);
-      if (!disponibilidad.disponible) {
-        await client.query('ROLLBACK');
-        return res.status(400).json({
-          success: false,
-          message: `El curso "${curso.nombre}" no tiene cupos disponibles`
-        });
-      }
-    }
-
-    // Subir comprobante si existe (transferencia/QR)
-    if (req.file) {
-      if (!UploadImage.isValidSize(req.file, 5)) {
-        await client.query('ROLLBACK');
-        return res.status(400).json({
-          success: false,
-          message: 'El archivo es muy grande (máximo 5MB)'
-        });
-      }
-
-      const uploadResult = await UploadImage.uploadFromBuffer(
-        req.file.buffer,
-        'comprobantes_vacacionales',
-        `comprobante_${Date.now()}`
-      );
-      comprobante_url = uploadResult.url;
-    }
-
-    // Generar códigos
-    const codigo_grupo = await InscripcionVacacional.generateCodigoGrupo(client);
-    
-    // Generar recibo interno solo para pagos en efectivo
-    let recibo_interno = null;
-    if (metodo === 'efectivo') {
-      recibo_interno = await InscripcionVacacional.generateReciboInterno(client);
-    }
-
-    // Determinar estado inicial según método de pago
-    let estado_inicial = 'pendiente';
-    let pago_verificado = false;
-    let verificado_por = null;
-
-    if (metodo === 'efectivo' && req.user) {
-      // Pagos en efectivo registrados por admin se marcan como verificados automáticamente
-      estado_inicial = 'pago_verificado';
-      pago_verificado = true;
-      verificado_por = req.user.id;
-    }
-
-    // Crear inscripciones para cada curso
-    const inscripciones = [];
-    for (let i = 0; i < cursos.length; i++) {
-      const curso_id = cursos[i];
-      
-      const codigo_inscripcion = await InscripcionVacacional.generateCodigoInscripcion(
-        curso_id, 
-        client
-      );
-
-      const inscripcion = await InscripcionVacacional.create({
-        codigo_inscripcion,
-        codigo_grupo,
-        paquete_id: paquete_id || null,
-        curso_vacacional_id: curso_id,
-        nombres,
-        apellido_paterno,
-        apellido_materno,
-        fecha_nacimiento,
-        ci,
-        genero,
-        telefono,
-        email,
-        nombre_tutor,
-        telefono_tutor,
-        email_tutor,
-        parentesco_tutor,
-        monto_pagado: i === 0 ? monto_pagado : 0,
-        metodo_pago: metodo,
-        numero_comprobante: i === 0 ? numero_comprobante : null,
-        recibo_interno: i === 0 ? recibo_interno : null,
-        fecha_pago: i === 0 ? (fecha_pago || new Date()) : null,
-        comprobante_pago_url: i === 0 ? comprobante_url : null,
-        observaciones_pago: i === 0 ? observaciones_pago : null,
-        estado: estado_inicial,
-        pago_verificado,
-        verificado_por,
-        fecha_verificacion: pago_verificado ? new Date() : null,
+      const {
+        paquete_id,
+        nombres, apellido_paterno, apellido_materno,
+        fecha_nacimiento, ci, genero, telefono, email, nombre_tutor,
+        telefono_tutor, email_tutor, parentesco_tutor,
+        metodo_pago,
+        observaciones_pago,
         observaciones
-      }, client);
+      } = req.body;
 
-      await CursoVacacional.incrementarCupo(curso_id, client);
-      inscripciones.push(inscripcion);
-    }
-
-    await client.query('COMMIT');
-
-    // Log de actividad
-    if (req.user) {
-      const reqInfo = RequestInfo.extract(req);
-      await ActividadLog.create({
-        usuario_id: req.user.id,
-        accion: 'crear_inscripcion_vacacional',
-        modulo: 'curso_vacacional',
-        tabla_afectada: 'inscripcion_vacacional',
-        registro_id: inscripciones[0].id,
-        datos_nuevos: { 
-          codigo_grupo, 
-          total_cursos: cursos.length, 
-          paquete_id,
-          metodo_pago: metodo,
-          recibo_interno
-        },
-        ip_address: reqInfo.ip,
-        user_agent: reqInfo.userAgent,
-        resultado: 'exitoso',
-        mensaje: `Inscripción grupal creada: ${codigo_grupo} - ${cursos.length} cursos - ${metodo}`
-      });
-    }
-
-    res.status(201).json({
-      success: true,
-      message: metodo === 'efectivo' 
-        ? 'Inscripción creada y pago en efectivo registrado exitosamente'
-        : 'Inscripción creada exitosamente. El pago será verificado pronto.',
-      data: {
-        codigo_grupo,
-        recibo_interno,
-        metodo_pago: metodo,
-        total_cursos: inscripciones.length,
-        inscripciones,
-        requiere_verificacion: metodo !== 'efectivo'
+      if (!cursos || !Array.isArray(cursos) || cursos.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          success: false,
+          message: 'Debe seleccionar al menos un curso'
+        });
       }
-    });
-  } catch (error) {
-    await client.query('ROLLBACK');
-    console.error('Error al inscribir:', error);
 
-    if (comprobante_url) {
-      const publicId = UploadImage.extractPublicIdFromUrl(comprobante_url);
-      if (publicId) {
-        try {
-          await UploadImage.deleteImage(publicId);
-        } catch (err) {
-          console.error('Error al eliminar comprobante:', err);
+      const cursosUnicos = [...new Set(cursos.map((id) => parseInt(id, 10)).filter((id) => !isNaN(id)))];
+      if (cursosUnicos.length !== cursos.length) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          success: false,
+          message: 'Los cursos seleccionados contienen duplicados o IDs inválidos'
+        });
+      }
+
+      if (!nombres || !apellido_paterno || !fecha_nacimiento ||
+          !nombre_tutor || !telefono_tutor) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          success: false,
+          message: 'Faltan datos obligatorios del estudiante o tutor'
+        });
+      }
+
+      const metodo = metodo_pago || (req.user ? 'efectivo' : 'qr');
+      const metodosValidos = ['qr', 'efectivo'];
+
+      if (!metodosValidos.includes(metodo)) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          success: false,
+          message: 'Método de pago inválido. Solo se permite qr o efectivo'
+        });
+      }
+
+      if (metodo === 'efectivo' && !req.user) {
+        await client.query('ROLLBACK');
+        return res.status(401).json({
+          success: false,
+          message: 'Los pagos en efectivo solo pueden ser registrados por administradores'
+        });
+      }
+
+      // Validar paquete si se proporcionó
+      let paqueteSeleccionado = null;
+      if (paquete_id) {
+        paqueteSeleccionado = await PaqueteVacacional.findById(paquete_id);
+        if (!paqueteSeleccionado) {
+          await client.query('ROLLBACK');
+          return res.status(404).json({
+            success: false,
+            message: 'Paquete no encontrado'
+          });
+        }
+
+        if (cursosUnicos.length !== paqueteSeleccionado.cantidad_cursos) {
+          await client.query('ROLLBACK');
+          return res.status(400).json({
+            success: false,
+            message: `El paquete requiere exactamente ${paqueteSeleccionado.cantidad_cursos} cursos`
+          });
         }
       }
-    }
 
-    res.status(500).json({
-      success: false,
-      message: 'Error al inscribir: ' + error.message
-    });
-  } finally {
-    client.release();
+      // Ordenar IDs para lockear en orden determinístico y evitar deadlocks
+      const cursosOrdenados = [...cursosUnicos].sort((a, b) => a - b);
+      const cursosValidados = [];
+      const periodosValidados = new Set();
+
+      for (const curso_id of cursosOrdenados) {
+        const curso = await CursoVacacional.findByIdForUpdate(curso_id, client);
+        if (!curso) {
+          await client.query('ROLLBACK');
+          return res.status(404).json({
+            success: false,
+            message: `Curso con ID ${curso_id} no encontrado`
+          });
+        }
+
+        if (!curso.activo) {
+          await client.query('ROLLBACK');
+          return res.status(400).json({
+            success: false,
+            message: `El curso "${curso.nombre}" no está activo`
+          });
+        }
+
+        if (
+          paqueteSeleccionado?.periodo_vacacional_id &&
+          curso.periodo_vacacional_id !== paqueteSeleccionado.periodo_vacacional_id
+        ) {
+          await client.query('ROLLBACK');
+          return res.status(400).json({
+            success: false,
+            message: `El curso "${curso.nombre}" no pertenece al periodo del paquete seleccionado`
+          });
+        }
+
+        if (!req.user && !periodosValidados.has(curso.periodo_vacacional_id)) {
+          const validacionPeriodo = await CursoVacacionalService.validarPeriodoActivo(curso.periodo_vacacional_id);
+          if (!validacionPeriodo.valido) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({
+              success: false,
+              message: validacionPeriodo.mensaje
+            });
+          }
+          periodosValidados.add(curso.periodo_vacacional_id);
+        }
+
+        if (curso.cupos_disponibles <= 0) {
+          await client.query('ROLLBACK');
+          return res.status(400).json({
+            success: false,
+            message: `El curso "${curso.nombre}" no tiene cupos disponibles`
+          });
+        }
+
+        if (ci) {
+          const dup = await CursoVacacionalService.verificarInscripcionDuplicada(curso_id, ci);
+          if (dup.duplicada) {
+            await client.query('ROLLBACK');
+            return res.status(409).json({
+              success: false,
+              message: `El estudiante ya tiene una inscripción activa en "${curso.nombre}"`
+            });
+          }
+
+          const conflicto = await CursoVacacionalService.verificarConflictoHorario(curso_id, ci);
+          if (conflicto.conflicto) {
+            await client.query('ROLLBACK');
+            return res.status(409).json({
+              success: false,
+              message: `El horario de "${curso.nombre}" se cruza con "${conflicto.curso_conflictivo.nombre}"`
+            });
+          }
+        }
+
+        cursosValidados.push(curso);
+      }
+
+      // Calcular monto en el servidor
+      const montoCalculado = paqueteSeleccionado
+        ? Number(paqueteSeleccionado.precio)
+        : cursosValidados.reduce((acc, c) => acc + Number(c.costo), 0);
+
+      if (!Number.isFinite(montoCalculado) || montoCalculado <= 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          success: false,
+          message: 'El monto calculado de la inscripción debe ser mayor a 0'
+        });
+      }
+
+      const codigo_grupo = await InscripcionVacacional.generateCodigoGrupo(client);
+
+      const esEfectivo = metodo === 'efectivo';
+      const fechaLimite = esEfectivo
+        ? null
+        : new Date(Date.now() + EXPIRACION_QR_MINUTOS * 60 * 1000);
+
+      const estadoInicial = esEfectivo ? 'pago_verificado' : 'pendiente';
+      const pagoVerificado = esEfectivo;
+      const verificadoPor = esEfectivo ? req.user.id : null;
+
+      // Crear inscripciones por curso y reservar cupo
+      const inscripciones = [];
+      for (const curso_id of cursosUnicos) {
+        const codigo_inscripcion = await InscripcionVacacional.generateCodigoInscripcion(
+          curso_id,
+          client
+        );
+
+        const inscripcion = await InscripcionVacacional.create({
+          codigo_inscripcion,
+          codigo_grupo,
+          paquete_id: paquete_id || null,
+          curso_vacacional_id: curso_id,
+          nombres,
+          apellido_paterno,
+          apellido_materno,
+          fecha_nacimiento,
+          ci,
+          genero,
+          telefono,
+          email,
+          nombre_tutor,
+          telefono_tutor,
+          email_tutor,
+          parentesco_tutor,
+          estado: estadoInicial,
+          pago_verificado: pagoVerificado,
+          verificado_por: verificadoPor,
+          fecha_verificacion: pagoVerificado ? new Date() : null,
+          fecha_limite_pago: fechaLimite,
+          observaciones
+        }, client);
+
+        await CursoVacacional.incrementarCupo(curso_id, client);
+        inscripciones.push(inscripcion);
+      }
+
+      let pagoCreado;
+      let recibo_interno = null;
+      let qrRespuesta = null;
+
+      if (esEfectivo) {
+        recibo_interno = await PagoVacacional.generateReciboInterno(client);
+        pagoCreado = await PagoVacacional.createEfectivo({
+          codigo_grupo,
+          monto_pagado: montoCalculado,
+          recibo_interno,
+          registrado_por: req.user.id,
+          observaciones: observaciones_pago || null,
+        }, client);
+      } else {
+        const alias = `vac-${codigo_grupo}-${Date.now()}`;
+        const glosa = truncarGlosa(`Vac ${codigo_grupo} ${apellido_paterno}`.trim());
+        const fechaVencimiento = formatearFechaSIP(fechaLimite);
+        const callbackUrl = `${CALLBACK_URL}/api/sip/callback-vacacional`;
+
+        let qrData;
+        try {
+          qrData = await generarQR({
+            alias,
+            monto: montoCalculado,
+            moneda: 'BOB',
+            glosa,
+            fechaVencimiento,
+            callbackUrl,
+          });
+        } catch (sipError) {
+          await client.query('ROLLBACK');
+          console.error('[InscribirVacacional] Error de SIP:', sipError.message);
+          return res.status(502).json({
+            success: false,
+            message: 'No se pudo generar el QR de pago en este momento. Intenta nuevamente.',
+            detalle: sipError.message,
+          });
+        }
+
+        pagoCreado = await PagoVacacional.createQrGenerado({
+          codigo_grupo,
+          monto_pagado: montoCalculado,
+          qr_data: alias,
+          qr_image_url: qrData.imagenQr,
+          qr_expiracion: fechaLimite,
+          transaccion_id: qrData.idQr,
+          registrado_por: req.user?.id || null,
+          observaciones: observaciones_pago || null,
+        }, client);
+
+        qrRespuesta = {
+          imagenQr: qrData.imagenQr,
+          alias,
+          qr_expiracion: fechaLimite,
+          bancoDestino: qrData.bancoDestino,
+          cuentaDestino: qrData.cuentaDestino,
+          fechaVencimiento: qrData.fechaVencimiento,
+        };
+      }
+
+      await client.query('COMMIT');
+
+      if (req.user) {
+        const reqInfo = RequestInfo.extract(req);
+        await ActividadLog.create({
+          usuario_id: req.user.id,
+          accion: 'crear_inscripcion_vacacional',
+          modulo: 'curso_vacacional',
+          tabla_afectada: 'inscripcion_vacacional',
+          registro_id: inscripciones[0].id,
+          datos_nuevos: {
+            codigo_grupo,
+            total_cursos: cursosUnicos.length,
+            paquete_id,
+            metodo_pago: metodo,
+            monto_pagado: montoCalculado,
+            recibo_interno,
+            codigo_pago: pagoCreado.codigo_pago,
+          },
+          ip_address: reqInfo.ip,
+          user_agent: reqInfo.userAgent,
+          resultado: 'exitoso',
+          mensaje: `Inscripción grupal creada: ${codigo_grupo} - ${cursosUnicos.length} cursos - ${metodo}`
+        });
+      }
+
+      res.status(201).json({
+        success: true,
+        message: esEfectivo
+          ? 'Inscripción creada y pago en efectivo registrado exitosamente'
+          : 'Inscripción reservada. Escanea el QR para completar el pago en los próximos 30 minutos.',
+        data: {
+          codigo_grupo,
+          codigo_pago: pagoCreado.codigo_pago,
+          recibo_interno,
+          metodo_pago: metodo,
+          monto_pagado: montoCalculado,
+          total_cursos: inscripciones.length,
+          inscripciones,
+          requiere_verificacion: !esEfectivo,
+          qr: qrRespuesta,
+        }
+      });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      console.error('Error al inscribir:', error);
+
+      res.status(500).json({
+        success: false,
+        message: 'Error al inscribir: ' + error.message
+      });
+    } finally {
+      client.release();
+    }
   }
-}
+
+  /**
+   * GET /publico/inscripciones/grupo/:codigo_grupo/estado-qr (polling solo lectura)
+   */
+  static async verificarEstadoQR(req, res) {
+    try {
+      const { codigo_grupo } = req.params;
+      const inscripciones = await InscripcionVacacional.findByCodigoGrupo(codigo_grupo);
+
+      if (inscripciones.length === 0) {
+        return res.status(404).json({
+          success: false,
+          message: 'Inscripción no encontrada'
+        });
+      }
+
+      const primera = inscripciones[0];
+      const pago = await PagoVacacional.findUltimoPorGrupo(codigo_grupo);
+
+      let estado = 'PENDIENTE';
+      if (inscripciones.every((i) => i.pago_verificado || ['pago_verificado', 'activo', 'completado'].includes(i.estado))) {
+        estado = 'PAGADO';
+      } else if (primera.estado === 'expirado' || pago?.qr_estado === 'expirado') {
+        estado = 'EXPIRADO';
+      } else if (primera.estado === 'rechazado' || pago?.qr_estado === 'cancelado') {
+        estado = 'CANCELADO';
+      } else if (pago?.qr_expiracion && new Date(pago.qr_expiracion) < new Date()) {
+        estado = 'EXPIRADO';
+      }
+
+      res.json({
+        success: true,
+        data: {
+          estado,
+          codigo_grupo,
+          qr_expiracion: pago?.qr_expiracion || primera.fecha_limite_pago || null,
+          monto_pagado: Number(pago?.monto_pagado || primera.monto_pagado || 0),
+          inscripcion_id_principal: primera.id,
+          pago_verificado: Boolean(primera.pago_verificado),
+          numero_referencia: pago?.numero_referencia || null,
+        }
+      });
+    } catch (error) {
+      console.error('Error al verificar estado QR vacacional:', error);
+      res.status(500).json({
+        success: false,
+        message: 'Error al verificar estado del QR: ' + error.message
+      });
+    }
+  }
+
+  /**
+   * POST /publico/inscripciones/grupo/:codigo_grupo/regenerar-qr
+   */
+  static async regenerarQR(req, res) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const { codigo_grupo } = req.params;
+      const inscripciones = await InscripcionVacacional.findByCodigoGrupo(codigo_grupo, client);
+
+      if (inscripciones.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({
+          success: false,
+          message: 'Inscripción no encontrada'
+        });
+      }
+
+      const primera = inscripciones[0];
+      if (primera.pago_verificado) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          success: false,
+          message: 'Esta inscripción ya está pagada'
+        });
+      }
+
+      if (primera.estado !== 'pendiente') {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          success: false,
+          message: `No se puede regenerar QR para una inscripción en estado '${primera.estado}'`
+        });
+      }
+
+      const pagoAnterior = await PagoVacacional.findUltimoPorGrupo(codigo_grupo, client);
+      if (pagoAnterior?.qr_data && pagoAnterior.qr_estado === 'generado') {
+        try {
+          await inhabilitarQR(pagoAnterior.qr_data);
+        } catch (sipErr) {
+          console.warn(`[RegenerarQR] No se pudo inhabilitar QR previo ${pagoAnterior.qr_data}: ${sipErr.message}`);
+        }
+      }
+
+      await PagoVacacional.marcarQrCanceladoPorGrupo(codigo_grupo, client);
+
+      const montoCalculado = Number(pagoAnterior?.monto_pagado || primera.monto_pagado || 0);
+      const fechaLimite = new Date(Date.now() + EXPIRACION_QR_MINUTOS * 60 * 1000);
+      const alias = `vac-${codigo_grupo}-${Date.now()}`;
+      const glosa = truncarGlosa(`Vac ${codigo_grupo} ${primera.apellido_paterno}`.trim());
+      const fechaVencimiento = formatearFechaSIP(fechaLimite);
+      const callbackUrl = `${CALLBACK_URL}/api/sip/callback-vacacional`;
+
+      let qrData;
+      try {
+        qrData = await generarQR({
+          alias,
+          monto: montoCalculado,
+          moneda: 'BOB',
+          glosa,
+          fechaVencimiento,
+          callbackUrl,
+        });
+      } catch (sipError) {
+        await client.query('ROLLBACK');
+        return res.status(502).json({
+          success: false,
+          message: 'No se pudo generar el nuevo QR en este momento.',
+          detalle: sipError.message,
+        });
+      }
+
+      await client.query(
+        `UPDATE inscripcion_vacacional
+         SET fecha_limite_pago = $2,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE codigo_grupo = $1 AND estado = 'pendiente' AND deleted_at IS NULL`,
+        [codigo_grupo, fechaLimite]
+      );
+
+      await PagoVacacional.createQrGenerado({
+        codigo_grupo,
+        monto_pagado: montoCalculado,
+        qr_data: alias,
+        qr_image_url: qrData.imagenQr,
+        qr_expiracion: fechaLimite,
+        transaccion_id: qrData.idQr,
+        registrado_por: req.user?.id || null,
+        observaciones: pagoAnterior?.observaciones || null,
+      }, client);
+
+      await client.query('COMMIT');
+
+      res.json({
+        success: true,
+        message: 'Nuevo QR generado exitosamente',
+        data: {
+          codigo_grupo,
+          monto_pagado: montoCalculado,
+          qr: {
+            imagenQr: qrData.imagenQr,
+            alias,
+            qr_expiracion: fechaLimite,
+            bancoDestino: qrData.bancoDestino,
+            cuentaDestino: qrData.cuentaDestino,
+            fechaVencimiento: qrData.fechaVencimiento,
+          }
+        }
+      });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      console.error('Error al regenerar QR vacacional:', error);
+      res.status(500).json({
+        success: false,
+        message: 'Error al regenerar QR: ' + error.message
+      });
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * POST /inscripciones/grupo/:codigo_grupo/consultar-sip (Plan B Admin)
+   */
+  static async consultarEstadoSIP(req, res) {
+    try {
+      const { codigo_grupo } = req.params;
+      const pago = await PagoVacacional.findUltimoPorGrupo(codigo_grupo);
+
+      if (!pago || pago.metodo_pago !== 'qr' || !pago.qr_data) {
+        return res.status(404).json({
+          success: false,
+          message: 'No se encontró un QR SIP asociado a esta inscripción'
+        });
+      }
+
+      if (pago.qr_estado === 'pagado') {
+        return res.json({
+          success: true,
+          message: 'El pago ya se encuentra verificado',
+          data: { estado_sip: 'PAGADO', confirmado: true, ya_pagado: true }
+        });
+      }
+
+      const sipEstado = await consultarEstado(pago.qr_data);
+
+      if (sipEstado.estadoActual === 'PAGADO') {
+        const resultado = await CursoVacacionalService.confirmarPagoQrVacacional(
+          {
+            alias: pago.qr_data,
+            idQr: sipEstado.idQr,
+            numeroOrdenOriginante: sipEstado.numeroOrdenOriginante,
+            monto: sipEstado.monto,
+            moneda: sipEstado.moneda,
+            nombreCliente: sipEstado.nombreCliente,
+            documentoCliente: sipEstado.documentoCliente,
+            cuentaCliente: sipEstado.cuentaCliente,
+          },
+          req.user?.id || null
+        );
+
+        if (req.user) {
+          const reqInfo = RequestInfo.extract(req);
+          await ActividadLog.create({
+            usuario_id: req.user.id,
+            accion: 'consultar_sip_vacacional',
+            modulo: 'curso_vacacional',
+            tabla_afectada: 'pago_vacacional',
+            registro_id: pago.id,
+            datos_nuevos: { codigo_grupo, sipEstado },
+            ip_address: reqInfo.ip,
+            user_agent: reqInfo.userAgent,
+            resultado: 'exitoso',
+            mensaje: `Pago QR confirmado vía consulta SIP: ${codigo_grupo}`
+          });
+        }
+
+        return res.json({
+          success: true,
+          message: 'Pago confirmado desde SIP Banco BISA',
+          data: {
+            estado_sip: 'PAGADO',
+            confirmado: resultado.procesado || resultado.yaProcesado,
+            codigo_grupo
+          }
+        });
+      }
+
+      return res.json({
+        success: true,
+        message: `Estado actual en SIP: ${sipEstado.estadoActual}`,
+        data: {
+          estado_sip: sipEstado.estadoActual,
+          confirmado: false,
+          codigo_grupo
+        }
+      });
+    } catch (error) {
+      console.error('Error al consultar estado en SIP:', error);
+      res.status(502).json({
+        success: false,
+        message: 'Error al consultar SIP: ' + error.message
+      });
+    }
+  }
 
   static async listarInscripciones(req, res) {
     try {
@@ -1011,28 +1562,8 @@ static async inscribir(req, res) {
         });
       }
 
-      const inscripcionActualizada = await InscripcionVacacional.verificarPago(id, req.user.id);
-
-      const reqInfo = RequestInfo.extract(req);
-      await ActividadLog.create({
-        usuario_id: req.user.id,
-        accion: 'verificar_pago_vacacional',
-        modulo: 'curso_vacacional',
-        tabla_afectada: 'inscripcion_vacacional',
-        registro_id: id,
-        datos_anteriores: inscripcion,
-        datos_nuevos: inscripcionActualizada,
-        ip_address: reqInfo.ip,
-        user_agent: reqInfo.userAgent,
-        resultado: 'exitoso',
-        mensaje: `Pago verificado: ${inscripcion.codigo_inscripcion}`
-      });
-
-      res.json({
-        success: true,
-        message: 'Pago verificado exitosamente',
-        data: inscripcionActualizada
-      });
+      req.params.codigo_grupo = inscripcion.codigo_grupo;
+      return CursoVacacionalController.consultarEstadoSIP(req, res);
     } catch (error) {
       console.error('Error al verificar pago:', error);
       res.status(500).json({
@@ -1043,19 +1574,24 @@ static async inscribir(req, res) {
   }
 
   static async cambiarEstado(req, res) {
+    const client = await pool.connect();
     try {
+      await client.query('BEGIN');
+
       const { id } = req.params;
       const { estado, motivo_rechazo } = req.body;
 
       if (!estado) {
+        await client.query('ROLLBACK');
         return res.status(400).json({
           success: false,
           message: 'Debe proporcionar un estado'
         });
       }
 
-      const estadosValidos = ['pendiente', 'pago_verificado', 'activo', 'completado', 'retirado', 'rechazado'];
+      const estadosValidos = ['pendiente', 'pago_verificado', 'activo', 'completado', 'retirado', 'rechazado', 'expirado'];
       if (!estadosValidos.includes(estado)) {
+        await client.query('ROLLBACK');
         return res.status(400).json({
           success: false,
           message: 'Estado inválido'
@@ -1064,13 +1600,26 @@ static async inscribir(req, res) {
 
       const inscripcionExistente = await InscripcionVacacional.findById(id);
       if (!inscripcionExistente) {
+        await client.query('ROLLBACK');
         return res.status(404).json({
           success: false,
           message: 'Inscripción no encontrada'
         });
       }
 
-      const inscripcionActualizada = await InscripcionVacacional.changeStatus(id, estado, motivo_rechazo);
+      const estadosSinCupo = ['rechazado', 'retirado', 'expirado'];
+      const teniaCupo = !estadosSinCupo.includes(inscripcionExistente.estado);
+      const liberaCupo = estadosSinCupo.includes(estado);
+
+      if (teniaCupo && liberaCupo) {
+        await CursoVacacional.decrementarCupo(inscripcionExistente.curso_vacacional_id, client);
+      } else if (!teniaCupo && !liberaCupo) {
+        await CursoVacacional.incrementarCupo(inscripcionExistente.curso_vacacional_id, client);
+      }
+
+      const inscripcionActualizada = await InscripcionVacacional.changeStatus(id, estado, motivo_rechazo, client);
+
+      await client.query('COMMIT');
 
       const reqInfo = RequestInfo.extract(req);
       await ActividadLog.create({
@@ -1093,11 +1642,14 @@ static async inscribir(req, res) {
         data: inscripcionActualizada
       });
     } catch (error) {
+      await client.query('ROLLBACK');
       console.error('Error al cambiar estado:', error);
       res.status(500).json({
         success: false,
         message: 'Error al cambiar estado: ' + error.message
       });
+    } finally {
+      client.release();
     }
   }
 
@@ -1170,8 +1722,11 @@ static async inscribir(req, res) {
         });
       }
 
-      await CursoVacacional.decrementarCupo(inscripcion.curso_vacacional_id, client);
-      await InscripcionVacacional.softDelete(id);
+      const estadosSinCupo = ['rechazado', 'retirado', 'expirado'];
+      if (!estadosSinCupo.includes(inscripcion.estado)) {
+        await CursoVacacional.decrementarCupo(inscripcion.curso_vacacional_id, client);
+      }
+      await InscripcionVacacional.softDelete(id, client);
 
       await client.query('COMMIT');
 

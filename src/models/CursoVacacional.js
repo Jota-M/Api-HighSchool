@@ -5,31 +5,132 @@ import { pool } from '../db/pool.js';
 // PAQUETE VACACIONAL
 // =============================================
 class PaqueteVacacional {
-  static async findAll() {
+  static async findAll(filters = {}) {
+    const { search, activo, periodo_vacacional_id, soloActivos = false } = filters;
+
+    const whereConditions = ['p.deleted_at IS NULL'];
+    const queryParams = [];
+    let paramCounter = 1;
+
+    if (soloActivos) {
+      whereConditions.push('p.activo = true');
+    } else if (activo !== undefined) {
+      whereConditions.push(`p.activo = $${paramCounter}`);
+      queryParams.push(activo);
+      paramCounter++;
+    }
+
+    if (periodo_vacacional_id) {
+      whereConditions.push(`p.periodo_vacacional_id = $${paramCounter}`);
+      queryParams.push(periodo_vacacional_id);
+      paramCounter++;
+    }
+
+    if (search) {
+      whereConditions.push(`(p.nombre ILIKE $${paramCounter} OR COALESCE(p.descripcion, '') ILIKE $${paramCounter})`);
+      queryParams.push(`%${search}%`);
+      paramCounter++;
+    }
+
     const query = `
-      SELECT * FROM paquete_vacacional
-      WHERE activo = true
-      ORDER BY cantidad_cursos DESC
+      SELECT p.*,
+        pv.nombre as periodo_nombre,
+        pv.codigo as periodo_codigo,
+        (SELECT COUNT(DISTINCT COALESCE(iv.codigo_grupo, iv.id::text))
+         FROM inscripcion_vacacional iv
+         WHERE iv.paquete_id = p.id AND iv.deleted_at IS NULL) as total_inscripciones
+      FROM paquete_vacacional p
+      LEFT JOIN periodo_vacacional pv ON p.periodo_vacacional_id = pv.id
+      WHERE ${whereConditions.join(' AND ')}
+      ORDER BY pv.anio DESC NULLS LAST, p.cantidad_cursos ASC, p.precio ASC
     `;
-    const result = await pool.query(query);
+    const result = await pool.query(query, queryParams);
     return result.rows;
   }
 
-  static async findById(id) {
+  static async findById(id, { incluirInactivos = false } = {}) {
+    const activoCond = incluirInactivos ? '' : 'AND p.activo = true';
     const query = `
-      SELECT * FROM paquete_vacacional
-      WHERE id = $1 AND activo = true
+      SELECT p.*,
+        pv.nombre as periodo_nombre,
+        pv.codigo as periodo_codigo
+      FROM paquete_vacacional p
+      LEFT JOIN periodo_vacacional pv ON p.periodo_vacacional_id = pv.id
+      WHERE p.id = $1 AND p.deleted_at IS NULL ${activoCond}
     `;
     const result = await pool.query(query, [id]);
     return result.rows[0];
   }
 
-  static async findByCantidad(cantidad_cursos) {
+  static async findByCantidad(cantidad_cursos, periodo_vacacional_id = null) {
+    const params = [cantidad_cursos];
+    let periodoCond = '';
+    if (periodo_vacacional_id) {
+      periodoCond = 'AND periodo_vacacional_id = $2';
+      params.push(periodo_vacacional_id);
+    }
     const query = `
       SELECT * FROM paquete_vacacional
-      WHERE cantidad_cursos = $1 AND activo = true
+      WHERE cantidad_cursos = $1 AND activo = true AND deleted_at IS NULL ${periodoCond}
     `;
-    const result = await pool.query(query, [cantidad_cursos]);
+    const result = await pool.query(query, params);
+    return result.rows[0];
+  }
+
+  static async create(data) {
+    const { periodo_vacacional_id, nombre, cantidad_cursos, precio, descripcion, activo } = data;
+    const query = `
+      INSERT INTO paquete_vacacional (periodo_vacacional_id, nombre, cantidad_cursos, precio, descripcion, activo)
+      VALUES ($1, $2, $3, $4, $5, $6)
+      RETURNING *
+    `;
+    const result = await pool.query(query, [
+      parseInt(periodo_vacacional_id, 10),
+      nombre.trim(),
+      parseInt(cantidad_cursos, 10),
+      parseFloat(precio),
+      descripcion?.trim() || null,
+      activo ?? true,
+    ]);
+    return result.rows[0];
+  }
+
+  static async update(id, data) {
+    const { periodo_vacacional_id, nombre, cantidad_cursos, precio, descripcion, activo } = data;
+    const query = `
+      UPDATE paquete_vacacional
+      SET periodo_vacacional_id = COALESCE($1, periodo_vacacional_id),
+          nombre = COALESCE($2, nombre),
+          cantidad_cursos = COALESCE($3, cantidad_cursos),
+          precio = COALESCE($4, precio),
+          descripcion = $5,
+          activo = COALESCE($6, activo),
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = $7 AND deleted_at IS NULL
+      RETURNING *
+    `;
+    const result = await pool.query(query, [
+      periodo_vacacional_id !== undefined ? parseInt(periodo_vacacional_id, 10) : null,
+      nombre !== undefined ? nombre.trim() : null,
+      cantidad_cursos !== undefined ? parseInt(cantidad_cursos, 10) : null,
+      precio !== undefined ? parseFloat(precio) : null,
+      descripcion !== undefined ? (descripcion?.trim() || null) : null,
+      activo !== undefined ? activo : null,
+      id,
+    ]);
+    return result.rows[0];
+  }
+
+  static async softDelete(id) {
+    const query = `
+      UPDATE paquete_vacacional
+      SET deleted_at = CURRENT_TIMESTAMP,
+          activo = false,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = $1 AND deleted_at IS NULL
+      RETURNING id
+    `;
+    const result = await pool.query(query, [id]);
     return result.rows[0];
   }
 }
@@ -415,16 +516,31 @@ class CursoVacacional {
     return result.rows[0];
   }
 
+  static async findByIdForUpdate(id, client) {
+    const query = `
+      SELECT * FROM curso_vacacional
+      WHERE id = $1 AND deleted_at IS NULL
+      FOR UPDATE
+    `;
+    const result = await client.query(query, [id]);
+    return result.rows[0];
+  }
+
   static async incrementarCupo(id, client = null) {
     const conn = client || pool;
     const query = `
       UPDATE curso_vacacional
       SET cupos_ocupados = cupos_ocupados + 1,
           updated_at = CURRENT_TIMESTAMP
-      WHERE id = $1 AND deleted_at IS NULL
+      WHERE id = $1
+        AND deleted_at IS NULL
+        AND cupos_ocupados < cupos_totales
       RETURNING *
     `;
     const result = await conn.query(query, [id]);
+    if (result.rows.length === 0) {
+      throw new Error('No hay cupos disponibles en este curso');
+    }
     return result.rows[0];
   }
 
@@ -460,114 +576,300 @@ class CursoVacacional {
 }
 
 // =============================================
-// INSCRIPCION VACACIONAL (CORREGIDO)
+// PAGO VACACIONAL (QR SIP + EFECTIVO)
+// =============================================
+class PagoVacacional {
+  static async generateCodigoPago(client = null) {
+    const conn = client || pool;
+    if (client) {
+      await client.query('LOCK TABLE pago_vacacional IN SHARE ROW EXCLUSIVE MODE');
+    }
+
+    const year = new Date().getFullYear();
+    const prefix = `PVAC-${year}-`;
+    const query = `
+      SELECT codigo_pago
+      FROM pago_vacacional
+      WHERE codigo_pago LIKE $1
+      ORDER BY codigo_pago DESC
+      LIMIT 1
+    `;
+    const result = await conn.query(query, [`${prefix}%`]);
+
+    if (result.rows.length === 0) {
+      return `${prefix}0001`;
+    }
+
+    const parts = result.rows[0].codigo_pago.split('-');
+    const lastNum = parseInt(parts[parts.length - 1], 10) || 0;
+    return `${prefix}${(lastNum + 1).toString().padStart(4, '0')}`;
+  }
+
+  static async generateReciboInterno(client = null) {
+    const conn = client || pool;
+    if (client) {
+      await client.query('LOCK TABLE pago_vacacional IN SHARE ROW EXCLUSIVE MODE');
+    }
+
+    const year = new Date().getFullYear();
+    const prefix = `REC-EF-${year}-`;
+    const query = `
+      SELECT recibo_interno
+      FROM pago_vacacional
+      WHERE recibo_interno IS NOT NULL
+        AND metodo_pago = 'efectivo'
+        AND recibo_interno LIKE $1
+      ORDER BY recibo_interno DESC
+      LIMIT 1
+    `;
+    const result = await conn.query(query, [`${prefix}%`]);
+
+    if (result.rows.length === 0) {
+      return `${prefix}0001`;
+    }
+
+    const parts = result.rows[0].recibo_interno.split('-');
+    const lastNum = parseInt(parts[parts.length - 1], 10) || 0;
+    return `${prefix}${(lastNum + 1).toString().padStart(4, '0')}`;
+  }
+
+  static async createEfectivo(data, client = null) {
+    const conn = client || pool;
+    const {
+      codigo_grupo,
+      monto_pagado,
+      recibo_interno,
+      registrado_por,
+      observaciones = null,
+    } = data;
+
+    const codigo_pago = await this.generateCodigoPago(conn);
+
+    const query = `
+      INSERT INTO pago_vacacional (
+        codigo_pago, codigo_grupo, monto_pagado, metodo_pago,
+        recibo_interno, fecha_pago, registrado_por, observaciones
+      )
+      VALUES ($1, $2, $3, 'efectivo', $4, CURRENT_TIMESTAMP, $5, $6)
+      RETURNING *
+    `;
+
+    const result = await conn.query(query, [
+      codigo_pago,
+      codigo_grupo,
+      monto_pagado,
+      recibo_interno,
+      registrado_por,
+      observaciones,
+    ]);
+    return result.rows[0];
+  }
+
+  static async createQrGenerado(data, client = null) {
+    const conn = client || pool;
+    const {
+      codigo_grupo,
+      monto_pagado,
+      qr_data,
+      qr_image_url,
+      qr_expiracion,
+      transaccion_id,
+      registrado_por = null,
+      observaciones = null,
+    } = data;
+
+    const codigo_pago = await this.generateCodigoPago(conn);
+
+    const query = `
+      INSERT INTO pago_vacacional (
+        codigo_pago, codigo_grupo, monto_pagado, metodo_pago,
+        qr_data, qr_image_url, qr_expiracion, qr_estado,
+        transaccion_id, registrado_por, observaciones
+      )
+      VALUES ($1, $2, $3, 'qr', $4, $5, $6, 'generado', $7, $8, $9)
+      RETURNING *
+    `;
+
+    const result = await conn.query(query, [
+      codigo_pago,
+      codigo_grupo,
+      monto_pagado,
+      qr_data,
+      qr_image_url,
+      qr_expiracion,
+      transaccion_id,
+      registrado_por,
+      observaciones,
+    ]);
+    return result.rows[0];
+  }
+
+  static async findByQrData(alias, client = null, { forUpdate = false } = {}) {
+    const conn = client || pool;
+    const lock = forUpdate ? 'FOR UPDATE' : '';
+    const query = `
+      SELECT *
+      FROM pago_vacacional
+      WHERE qr_data = $1 AND anulado = false
+      ORDER BY created_at DESC
+      LIMIT 1
+      ${lock}
+    `;
+    const result = await conn.query(query, [alias]);
+    return result.rows[0];
+  }
+
+  static async findActivoPorGrupo(codigo_grupo, client = null) {
+    const conn = client || pool;
+    const query = `
+      SELECT *
+      FROM pago_vacacional
+      WHERE codigo_grupo = $1
+        AND metodo_pago = 'qr'
+        AND qr_estado = 'generado'
+        AND qr_expiracion > CURRENT_TIMESTAMP
+        AND anulado = false
+      ORDER BY created_at DESC
+      LIMIT 1
+    `;
+    const result = await conn.query(query, [codigo_grupo]);
+    return result.rows[0];
+  }
+
+  static async findUltimoPorGrupo(codigo_grupo, client = null) {
+    const conn = client || pool;
+    const query = `
+      SELECT *
+      FROM pago_vacacional
+      WHERE codigo_grupo = $1 AND anulado = false
+      ORDER BY created_at DESC
+      LIMIT 1
+    `;
+    const result = await conn.query(query, [codigo_grupo]);
+    return result.rows[0];
+  }
+
+  static async marcarQrPagado(id, data, client = null) {
+    const conn = client || pool;
+    const {
+      transaccion_id = null,
+      numero_referencia = null,
+      banco_origen = null,
+      observaciones_extra = null,
+    } = data;
+
+    const query = `
+      UPDATE pago_vacacional
+      SET qr_estado = 'pagado',
+          transaccion_id = COALESCE($1, transaccion_id),
+          numero_referencia = COALESCE($2, numero_referencia),
+          banco_origen = COALESCE($3, banco_origen),
+          fecha_pago = CURRENT_TIMESTAMP,
+          observaciones = CASE
+            WHEN $4::text IS NOT NULL THEN COALESCE(observaciones, '') || $4
+            ELSE observaciones
+          END,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = $5
+      RETURNING *
+    `;
+
+    const result = await conn.query(query, [
+      transaccion_id,
+      numero_referencia,
+      banco_origen,
+      observaciones_extra,
+      id,
+    ]);
+    return result.rows[0];
+  }
+
+  static async marcarQrExpirado(id, client = null) {
+    const conn = client || pool;
+    const query = `
+      UPDATE pago_vacacional
+      SET qr_estado = 'expirado',
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = $1 AND qr_estado = 'generado'
+      RETURNING *
+    `;
+    const result = await conn.query(query, [id]);
+    return result.rows[0];
+  }
+
+  static async marcarQrCanceladoPorGrupo(codigo_grupo, client = null) {
+    const conn = client || pool;
+    const query = `
+      UPDATE pago_vacacional
+      SET qr_estado = 'cancelado',
+          updated_at = CURRENT_TIMESTAMP
+      WHERE codigo_grupo = $1
+        AND metodo_pago = 'qr'
+        AND qr_estado = 'generado'
+        AND anulado = false
+      RETURNING *
+    `;
+    const result = await conn.query(query, [codigo_grupo]);
+    return result.rows;
+  }
+}
+
+// =============================================
+// INSCRIPCION VACACIONAL
 // =============================================
 class InscripcionVacacional {
   static async create(data, client = null) {
-  const conn = client || pool;
+    const conn = client || pool;
 
-  const {
-    codigo_inscripcion, codigo_grupo, paquete_id, curso_vacacional_id,
-    nombres, apellido_paterno, apellido_materno, fecha_nacimiento, ci,
-    genero, telefono, email, nombre_tutor, telefono_tutor, email_tutor,
-    parentesco_tutor, monto_pagado, 
-    metodo_pago, 
-    numero_comprobante, 
-    recibo_interno,
-    fecha_pago,
-    comprobante_pago_url, 
-    observaciones_pago,
-    estado, 
-    observaciones,
-    // ✅ NUEVOS CAMPOS PARA EFECTIVO
-    pago_verificado,
-    verificado_por,
-    fecha_verificacion,
-  } = data;
-
-  const query = `
-    INSERT INTO inscripcion_vacacional (
+    const {
       codigo_inscripcion, codigo_grupo, paquete_id, curso_vacacional_id,
       nombres, apellido_paterno, apellido_materno, fecha_nacimiento, ci,
       genero, telefono, email, nombre_tutor, telefono_tutor, email_tutor,
-      parentesco_tutor, monto_pagado, 
-      metodo_pago, numero_comprobante, recibo_interno,
-      fecha_pago, comprobante_pago_url, observaciones_pago,
-      estado, observaciones,
-      pago_verificado, verificado_por, fecha_verificacion
-    )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 
-            $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
-    RETURNING *
-  `;
+      parentesco_tutor, estado, observaciones,
+      pago_verificado, verificado_por, fecha_verificacion,
+      fecha_limite_pago,
+    } = data;
 
-  const result = await conn.query(query, [
-    codigo_inscripcion, 
-    codigo_grupo, 
-    paquete_id, 
-    curso_vacacional_id,
-    nombres, 
-    apellido_paterno, 
-    apellido_materno, 
-    fecha_nacimiento, 
-    ci,
-    genero, 
-    telefono, 
-    email, 
-    nombre_tutor, 
-    telefono_tutor, 
-    email_tutor,
-    parentesco_tutor, 
-    monto_pagado,
-    metodo_pago || 'transferencia',
-    numero_comprobante,
-    recibo_interno,
-    fecha_pago,
-    comprobante_pago_url,
-    observaciones_pago,
-    estado || 'pendiente', 
-    observaciones,
-    // ✅ VALORES PARA PAGOS EN EFECTIVO
-    pago_verificado || false,
-    verificado_por || null,
-    fecha_verificacion || null,
-  ]);
+    const query = `
+      INSERT INTO inscripcion_vacacional (
+        codigo_inscripcion, codigo_grupo, paquete_id, curso_vacacional_id,
+        nombres, apellido_paterno, apellido_materno, fecha_nacimiento, ci,
+        genero, telefono, email, nombre_tutor, telefono_tutor, email_tutor,
+        parentesco_tutor, estado, observaciones,
+        pago_verificado, verificado_por, fecha_verificacion, fecha_limite_pago
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+              $16, $17, $18, $19, $20, $21, $22)
+      RETURNING *
+    `;
 
-  return result.rows[0];
-}
+    const result = await conn.query(query, [
+      codigo_inscripcion,
+      codigo_grupo,
+      paquete_id || null,
+      curso_vacacional_id,
+      nombres,
+      apellido_paterno,
+      apellido_materno || null,
+      fecha_nacimiento,
+      ci || null,
+      genero || null,
+      telefono || null,
+      email || null,
+      nombre_tutor,
+      telefono_tutor,
+      email_tutor || null,
+      parentesco_tutor || null,
+      estado || 'pendiente',
+      observaciones || null,
+      pago_verificado || false,
+      verificado_por || null,
+      fecha_verificacion || null,
+      fecha_limite_pago || null,
+    ]);
 
-// Agregar método para generar recibo interno
-static async generateReciboInterno(client = null) {
-  const conn = client || pool;
-
-  if (client) {
-    await client.query('LOCK TABLE inscripcion_vacacional IN SHARE ROW EXCLUSIVE MODE');
+    return result.rows[0];
   }
-
-  const query = `
-    SELECT recibo_interno 
-    FROM inscripcion_vacacional 
-    WHERE recibo_interno IS NOT NULL
-      AND metodo_pago = 'efectivo'
-    ORDER BY recibo_interno DESC 
-    LIMIT 1
-  `;
-
-  const result = await conn.query(query);
-
-  if (result.rows.length === 0) {
-    const year = new Date().getFullYear();
-    return `REC-EF-${year}-0001`;
-  }
-
-  const lastRecibo = result.rows[0].recibo_interno;
-  const parts = lastRecibo.split('-');
-  const lastNum = parseInt(parts[parts.length - 1]);
-  const newNum = (lastNum + 1).toString().padStart(4, '0');
-  const year = new Date().getFullYear();
-
-  return `REC-EF-${year}-${newNum}`;
-}
 
   static async generateCodigoInscripcion(curso_id, client = null) {
     const conn = client || pool;
@@ -593,7 +895,7 @@ static async generateReciboInterno(client = null) {
 
     const lastCodigo = result.rows[0].codigo_inscripcion;
     const parts = lastCodigo.split('-');
-    const lastNum = parseInt(parts[parts.length - 1]);
+    const lastNum = parseInt(parts[parts.length - 1], 10) || 0;
     const newNum = (lastNum + 1).toString().padStart(4, '0');
 
     return `INS-VAC-${curso_id}-${newNum}`;
@@ -606,27 +908,28 @@ static async generateReciboInterno(client = null) {
       await client.query('LOCK TABLE inscripcion_vacacional IN SHARE ROW EXCLUSIVE MODE');
     }
 
+    const year = new Date().getFullYear();
+    const prefix = `GRP-${year}-`;
     const query = `
       SELECT codigo_grupo 
       FROM inscripcion_vacacional 
-      WHERE codigo_grupo IS NOT NULL
+      WHERE codigo_grupo LIKE $1
       ORDER BY codigo_grupo DESC 
       LIMIT 1
     `;
 
-    const result = await conn.query(query);
+    const result = await conn.query(query, [`${prefix}%`]);
 
     if (result.rows.length === 0) {
-      return 'GRP-2025-0001';
+      return `${prefix}0001`;
     }
 
     const lastCodigo = result.rows[0].codigo_grupo;
     const parts = lastCodigo.split('-');
-    const lastNum = parseInt(parts[parts.length - 1]);
+    const lastNum = parseInt(parts[parts.length - 1], 10) || 0;
     const newNum = (lastNum + 1).toString().padStart(4, '0');
-    const year = new Date().getFullYear();
 
-    return `GRP-${year}-${newNum}`;
+    return `${prefix}${newNum}`;
   }
 
   static async findAll(filters = {}) {
@@ -686,7 +989,6 @@ static async generateReciboInterno(client = null) {
 
     const whereClause = whereConditions.join(' AND ');
 
-    // Query de conteo
     const countQuery = `
       SELECT COUNT(*)
       FROM inscripcion_vacacional iv
@@ -694,9 +996,8 @@ static async generateReciboInterno(client = null) {
       WHERE ${whereClause}
     `;
     const countResult = await pool.query(countQuery, queryParams);
-    const total = parseInt(countResult.rows[0].count);
+    const total = parseInt(countResult.rows[0].count, 10);
 
-    // Query de datos
     const dataQuery = `
       SELECT iv.*,
         cv.nombre as curso_nombre,
@@ -705,11 +1006,31 @@ static async generateReciboInterno(client = null) {
         pv.nombre as periodo_nombre,
         pv.tipo as periodo_tipo,
         pk.nombre as paquete_nombre,
-        pk.cantidad_cursos as paquete_cantidad
+        pk.cantidad_cursos as paquete_cantidad,
+        pg.id as pago_id,
+        pg.codigo_pago,
+        COALESCE(pg.monto_pagado, 0) as monto_pagado,
+        pg.metodo_pago,
+        pg.recibo_interno,
+        pg.qr_data,
+        pg.qr_expiracion,
+        pg.qr_estado,
+        pg.transaccion_id,
+        pg.banco_origen,
+        pg.numero_referencia,
+        pg.fecha_pago,
+        pg.observaciones as observaciones_pago
       FROM inscripcion_vacacional iv
       INNER JOIN curso_vacacional cv ON iv.curso_vacacional_id = cv.id
       INNER JOIN periodo_vacacional pv ON cv.periodo_vacacional_id = pv.id
       LEFT JOIN paquete_vacacional pk ON iv.paquete_id = pk.id
+      LEFT JOIN LATERAL (
+        SELECT *
+        FROM pago_vacacional p
+        WHERE p.codigo_grupo = iv.codigo_grupo AND p.anulado = false
+        ORDER BY p.created_at DESC
+        LIMIT 1
+      ) pg ON true
       WHERE ${whereClause}
       ORDER BY iv.created_at DESC
       LIMIT $${paramCounter} OFFSET $${paramCounter + 1}
@@ -721,8 +1042,8 @@ static async generateReciboInterno(client = null) {
       inscripciones: result.rows,
       paginacion: {
         total,
-        page: parseInt(page),
-        limit: parseInt(limit),
+        page: parseInt(page, 10),
+        limit: parseInt(limit, 10),
         totalPages: Math.ceil(total / limit)
       }
     };
@@ -744,12 +1065,33 @@ static async generateReciboInterno(client = null) {
         pk.nombre as paquete_nombre,
         pk.cantidad_cursos as paquete_cantidad,
         pk.precio as paquete_precio,
-        u.username as verificado_por_username
+        u.username as verificado_por_username,
+        pg.id as pago_id,
+        pg.codigo_pago,
+        COALESCE(pg.monto_pagado, 0) as monto_pagado,
+        pg.metodo_pago,
+        pg.recibo_interno,
+        pg.qr_data,
+        pg.qr_image_url,
+        pg.qr_expiracion,
+        pg.qr_estado,
+        pg.transaccion_id,
+        pg.banco_origen,
+        pg.numero_referencia,
+        pg.fecha_pago,
+        pg.observaciones as observaciones_pago
       FROM inscripcion_vacacional iv
       INNER JOIN curso_vacacional cv ON iv.curso_vacacional_id = cv.id
       INNER JOIN periodo_vacacional pv ON cv.periodo_vacacional_id = pv.id
       LEFT JOIN paquete_vacacional pk ON iv.paquete_id = pk.id
       LEFT JOIN usuarios u ON iv.verificado_por = u.id
+      LEFT JOIN LATERAL (
+        SELECT *
+        FROM pago_vacacional p
+        WHERE p.codigo_grupo = iv.codigo_grupo AND p.anulado = false
+        ORDER BY p.created_at DESC
+        LIMIT 1
+      ) pg ON true
       WHERE iv.id = $1 AND iv.deleted_at IS NULL
     `;
 
@@ -757,18 +1099,41 @@ static async generateReciboInterno(client = null) {
     return result.rows[0];
   }
 
-  static async findByCodigoGrupo(codigo_grupo) {
+  static async findByCodigoGrupo(codigo_grupo, client = null) {
+    const conn = client || pool;
     const query = `
       SELECT iv.*,
         cv.nombre as curso_nombre,
-        cv.codigo as curso_codigo
+        cv.codigo as curso_codigo,
+        cv.costo as curso_costo,
+        pg.id as pago_id,
+        pg.codigo_pago,
+        COALESCE(pg.monto_pagado, 0) as monto_pagado,
+        pg.metodo_pago,
+        pg.recibo_interno,
+        pg.qr_data,
+        pg.qr_image_url,
+        pg.qr_expiracion,
+        pg.qr_estado,
+        pg.transaccion_id,
+        pg.banco_origen,
+        pg.numero_referencia,
+        pg.fecha_pago,
+        pg.observaciones as observaciones_pago
       FROM inscripcion_vacacional iv
       INNER JOIN curso_vacacional cv ON iv.curso_vacacional_id = cv.id
+      LEFT JOIN LATERAL (
+        SELECT *
+        FROM pago_vacacional p
+        WHERE p.codigo_grupo = iv.codigo_grupo AND p.anulado = false
+        ORDER BY p.created_at DESC
+        LIMIT 1
+      ) pg ON true
       WHERE iv.codigo_grupo = $1 AND iv.deleted_at IS NULL
       ORDER BY iv.created_at ASC
     `;
 
-    const result = await pool.query(query, [codigo_grupo]);
+    const result = await conn.query(query, [codigo_grupo]);
     return result.rows;
   }
 
@@ -799,7 +1164,8 @@ static async generateReciboInterno(client = null) {
     return result.rows[0];
   }
 
-  static async changeStatus(id, estado, motivo_rechazo = null) {
+  static async changeStatus(id, estado, motivo_rechazo = null, client = null) {
+    const conn = client || pool;
     const query = `
       UPDATE inscripcion_vacacional
       SET estado = $1, motivo_rechazo = $2, updated_at = CURRENT_TIMESTAMP
@@ -807,51 +1173,69 @@ static async generateReciboInterno(client = null) {
       RETURNING *
     `;
 
-    const result = await pool.query(query, [estado, motivo_rechazo, id]);
+    const result = await conn.query(query, [estado, motivo_rechazo, id]);
     return result.rows[0];
   }
 
-  static async verificarPago(id, verificado_por) {
+  static async marcarPagadoPorGrupo(codigo_grupo, verificado_por = null, client = null) {
+    const conn = client || pool;
     const query = `
       UPDATE inscripcion_vacacional
       SET pago_verificado = true,
-          verificado_por = $1,
+          verificado_por = COALESCE($2, verificado_por),
           fecha_verificacion = CURRENT_TIMESTAMP,
-          estado = 'pago_verificado',
+          estado = CASE
+            WHEN estado IN ('pendiente', 'expirado') THEN 'pago_verificado'
+            ELSE estado
+          END,
           updated_at = CURRENT_TIMESTAMP
-      WHERE id = $2 AND deleted_at IS NULL
+      WHERE codigo_grupo = $1 AND deleted_at IS NULL
       RETURNING *
     `;
 
-    const result = await pool.query(query, [verificado_por, id]);
-    return result.rows[0];
+    const result = await conn.query(query, [codigo_grupo, verificado_por]);
+    return result.rows;
   }
 
-  static async softDelete(id) {
+  static async softDelete(id, client = null) {
+    const conn = client || pool;
     const query = `
       UPDATE inscripcion_vacacional
       SET deleted_at = CURRENT_TIMESTAMP
       WHERE id = $1 AND deleted_at IS NULL
       RETURNING id
     `;
-    const result = await pool.query(query, [id]);
+    const result = await conn.query(query, [id]);
     return result.rows[0];
   }
 
   static async getEstadisticas(periodo_vacacional_id) {
     const query = `
-      SELECT 
-        COUNT(*) as total_inscripciones,
-        COUNT(CASE WHEN iv.estado = 'pendiente' THEN 1 END) as pendientes,
-        COUNT(CASE WHEN iv.estado = 'pago_verificado' THEN 1 END) as verificadas,
-        COUNT(CASE WHEN iv.estado = 'activo' THEN 1 END) as activas,
-        COUNT(CASE WHEN iv.estado = 'completado' THEN 1 END) as completadas,
-        COUNT(CASE WHEN iv.estado = 'retirado' THEN 1 END) as retiradas,
-        COALESCE(SUM(iv.monto_pagado), 0) as total_ingresos,
-        COUNT(DISTINCT iv.codigo_grupo) as total_estudiantes
-      FROM inscripcion_vacacional iv
-      INNER JOIN curso_vacacional cv ON iv.curso_vacacional_id = cv.id
-      WHERE cv.periodo_vacacional_id = $1 AND iv.deleted_at IS NULL
+      WITH inscripciones_periodo AS (
+        SELECT iv.id, iv.codigo_grupo, iv.estado, iv.pago_verificado
+        FROM inscripcion_vacacional iv
+        INNER JOIN curso_vacacional cv ON iv.curso_vacacional_id = cv.id
+        WHERE cv.periodo_vacacional_id = $1 AND iv.deleted_at IS NULL
+      ),
+      pagos_periodo AS (
+        SELECT DISTINCT pg.id, pg.monto_pagado
+        FROM pago_vacacional pg
+        INNER JOIN inscripciones_periodo ip ON ip.codigo_grupo = pg.codigo_grupo
+        WHERE pg.anulado = false
+          AND (pg.metodo_pago = 'efectivo' OR (pg.metodo_pago = 'qr' AND pg.qr_estado = 'pagado'))
+      )
+      SELECT
+        (SELECT COUNT(*) FROM inscripciones_periodo) as total_inscripciones,
+        (SELECT COUNT(*) FROM inscripciones_periodo WHERE estado = 'pendiente') as pendientes,
+        (SELECT COUNT(*) FROM inscripciones_periodo WHERE estado = 'pago_verificado') as verificadas,
+        (SELECT COUNT(*) FROM inscripciones_periodo WHERE estado = 'activo') as activas,
+        (SELECT COUNT(*) FROM inscripciones_periodo WHERE estado = 'completado') as completadas,
+        (SELECT COUNT(*) FROM inscripciones_periodo WHERE estado = 'retirado') as retiradas,
+        (SELECT COUNT(*) FROM inscripciones_periodo WHERE estado = 'rechazado') as rechazadas,
+        (SELECT COUNT(*) FROM inscripciones_periodo WHERE estado = 'expirado') as expiradas,
+        (SELECT COUNT(*) FROM inscripciones_periodo WHERE pago_verificado = true) as pagos_verificados,
+        (SELECT COALESCE(SUM(monto_pagado), 0) FROM pagos_periodo) as total_ingresos,
+        (SELECT COUNT(DISTINCT codigo_grupo) FROM inscripciones_periodo) as total_estudiantes
     `;
 
     const result = await pool.query(query, [periodo_vacacional_id]);
@@ -860,8 +1244,20 @@ static async generateReciboInterno(client = null) {
 
   static async findByCurso(curso_vacacional_id, estado = null) {
     let query = `
-      SELECT iv.*
+      SELECT iv.*,
+        pg.codigo_pago,
+        COALESCE(pg.monto_pagado, 0) as monto_pagado,
+        pg.metodo_pago,
+        pg.recibo_interno,
+        pg.qr_estado
       FROM inscripcion_vacacional iv
+      LEFT JOIN LATERAL (
+        SELECT *
+        FROM pago_vacacional p
+        WHERE p.codigo_grupo = iv.codigo_grupo AND p.anulado = false
+        ORDER BY p.created_at DESC
+        LIMIT 1
+      ) pg ON true
       WHERE iv.curso_vacacional_id = $1 AND iv.deleted_at IS NULL
     `;
 
@@ -879,4 +1275,4 @@ static async generateReciboInterno(client = null) {
   }
 }
 
-export { PaqueteVacacional, PeriodoVacacional, CursoVacacional, InscripcionVacacional };
+export { PaqueteVacacional, PeriodoVacacional, CursoVacacional, PagoVacacional, InscripcionVacacional };

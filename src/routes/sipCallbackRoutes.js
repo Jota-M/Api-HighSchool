@@ -7,6 +7,7 @@ import express from 'express';
 import SipCallbackController from '../controllers/sipCallbackController.js';
 import SipCallbackTransporteController from '../controllers/sipCallbackTransporteController.js';
 import SipCallbackProductoController from '../controllers/sipCallbackProductoController.js';
+import SipCallbackVacacionalController from '../controllers/sipCallbackVacacionalController.js';
 
 const router = express.Router();
 
@@ -38,5 +39,12 @@ router.post('/callback-transporte', SipCallbackTransporteController.confirmarPag
  * Callback para confirmaciones de pagos QR de compras de productos/uniformes
  */
 router.post('/callback-productos', SipCallbackProductoController.confirmarPago);
+
+/**
+ * POST /api/sip/callback-vacacional
+ *
+ * Callback para confirmaciones de pagos QR de cursos vacacionales
+ */
+router.post('/callback-vacacional', SipCallbackVacacionalController.confirmarPago);
 
 export default router;

@@ -1,6 +1,12 @@
 // services/cursoVacacionalService.js
 import { pool } from '../db/pool.js';
-import { PeriodoVacacional, CursoVacacional, InscripcionVacacional } from '../models/CursoVacacional.js';
+import { PeriodoVacacional, CursoVacacional, PagoVacacional, InscripcionVacacional } from '../models/CursoVacacional.js';
+import { inhabilitarQR } from './sipService.js';
+
+function normalizarMonto(valor) {
+  const numero = Number(valor);
+  return Number.isFinite(numero) ? Number(numero.toFixed(2)) : null;
+}
 
 class CursoVacacionalService {
   /**
@@ -33,6 +39,7 @@ class CursoVacacionalService {
     const hoy = new Date();
     const fechaInicio = new Date(periodo.fecha_inicio_inscripciones);
     const fechaFin = new Date(periodo.fecha_fin_inscripciones);
+    fechaFin.setHours(23, 59, 59, 999);
 
     if (hoy < fechaInicio) {
       return {
@@ -103,7 +110,7 @@ class CursoVacacionalService {
       FROM inscripcion_vacacional
       WHERE curso_vacacional_id = $1 
         AND ci = $2 
-        AND estado NOT IN ('rechazado', 'retirado')
+        AND estado NOT IN ('rechazado', 'retirado', 'expirado')
         AND deleted_at IS NULL
     `;
 
@@ -123,40 +130,7 @@ class CursoVacacionalService {
    * Calcular estadísticas completas de un periodo
    */
   static async calcularEstadisticasPeriodo(periodo_id) {
-    const query = `
-      WITH inscripciones_stats AS (
-        SELECT 
-          COUNT(*) as total_inscripciones,
-          COUNT(CASE WHEN iv.estado = 'pendiente' THEN 1 END) as pendientes,
-          COUNT(CASE WHEN iv.estado = 'pago_verificado' THEN 1 END) as verificadas,
-          COUNT(CASE WHEN iv.estado = 'activo' THEN 1 END) as activas,
-          COUNT(CASE WHEN iv.estado = 'completado' THEN 1 END) as completadas,
-          COUNT(CASE WHEN iv.estado = 'retirado' THEN 1 END) as retiradas,
-          COUNT(CASE WHEN iv.estado = 'rechazado' THEN 1 END) as rechazadas,
-          COUNT(CASE WHEN iv.pago_verificado = true THEN 1 END) as pagos_verificados,
-          COALESCE(SUM(iv.monto_pagado), 0) as total_ingresos
-        FROM inscripcion_vacacional iv
-        INNER JOIN curso_vacacional cv ON iv.curso_vacacional_id = cv.id
-        WHERE cv.periodo_vacacional_id = $1 AND iv.deleted_at IS NULL
-      ),
-      cursos_stats AS (
-        SELECT 
-          COUNT(*) as total_cursos,
-          COUNT(CASE WHEN cv.activo = true THEN 1 END) as cursos_activos,
-          COALESCE(SUM(cv.cupos_totales), 0) as total_cupos,
-          COALESCE(SUM(cv.cupos_ocupados), 0) as cupos_ocupados,
-          COALESCE(SUM(cv.cupos_disponibles), 0) as cupos_disponibles
-        FROM curso_vacacional cv
-        WHERE cv.periodo_vacacional_id = $1 AND cv.deleted_at IS NULL
-      )
-      SELECT 
-        i.*,
-        c.*
-      FROM inscripciones_stats i, cursos_stats c
-    `;
-
-    const result = await pool.query(query, [periodo_id]);
-    return result.rows[0];
+    return InscripcionVacacional.getEstadisticas(periodo_id);
   }
 
   /**
@@ -198,11 +172,14 @@ class CursoVacacionalService {
         cv.codigo,
         COUNT(iv.id) as total_inscripciones,
         COUNT(CASE WHEN iv.pago_verificado = true THEN 1 END) as pagos_verificados,
-        COALESCE(SUM(iv.monto_pagado), 0) as total_ingresos,
-        COALESCE(SUM(CASE WHEN iv.pago_verificado = true THEN iv.monto_pagado ELSE 0 END), 0) as ingresos_verificados
+        COALESCE(SUM(DISTINCT pg.monto_pagado), 0) as total_ingresos,
+        COALESCE(SUM(DISTINCT CASE WHEN iv.pago_verificado = true THEN pg.monto_pagado ELSE 0 END), 0) as ingresos_verificados
       FROM curso_vacacional cv
       LEFT JOIN inscripcion_vacacional iv ON cv.id = iv.curso_vacacional_id 
         AND iv.deleted_at IS NULL
+      LEFT JOIN pago_vacacional pg ON pg.codigo_grupo = iv.codigo_grupo
+        AND pg.anulado = false
+        AND (pg.metodo_pago = 'efectivo' OR (pg.metodo_pago = 'qr' AND pg.qr_estado = 'pagado'))
       WHERE cv.periodo_vacacional_id = $1 AND cv.deleted_at IS NULL
       GROUP BY cv.id
       ORDER BY total_ingresos DESC
@@ -291,20 +268,23 @@ class CursoVacacionalService {
       SELECT 
         iv.estado,
         COUNT(*) as cantidad,
-        COALESCE(SUM(iv.monto_pagado), 0) as total_ingresos,
+        COALESCE(SUM(DISTINCT pg.monto_pagado), 0) as total_ingresos,
         json_agg(
           json_build_object(
             'id', iv.id,
             'codigo', iv.codigo_inscripcion,
+            'codigo_grupo', iv.codigo_grupo,
             'estudiante', iv.nombres || ' ' || iv.apellido_paterno,
             'curso', cv.nombre,
-            'monto', iv.monto_pagado,
+            'monto', COALESCE(pg.monto_pagado, 0),
+            'metodo_pago', pg.metodo_pago,
             'fecha_inscripcion', iv.created_at
           )
           ORDER BY iv.created_at DESC
         ) as inscripciones
       FROM inscripcion_vacacional iv
       INNER JOIN curso_vacacional cv ON iv.curso_vacacional_id = cv.id
+      LEFT JOIN pago_vacacional pg ON pg.codigo_grupo = iv.codigo_grupo AND pg.anulado = false
       WHERE cv.periodo_vacacional_id = $1 AND iv.deleted_at IS NULL
       GROUP BY iv.estado
       ORDER BY cantidad DESC
@@ -379,6 +359,182 @@ class CursoVacacionalService {
     }
 
     return { conflicto: false };
+  }
+
+  /**
+   * Confirma un pago QR vacacional (usado por Webhook SIP y Plan B consultarEstado)
+   */
+  static async confirmarPagoQrVacacional(
+    { alias, idQr, numeroOrdenOriginante, monto, moneda, nombreCliente, documentoCliente, cuentaCliente },
+    verificadoPor = null
+  ) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const pago = await PagoVacacional.findByQrData(alias, client, { forUpdate: true });
+      if (!pago) {
+        await client.query('ROLLBACK');
+        return { encontrado: false, motivo: 'alias_no_encontrado' };
+      }
+
+      if (pago.qr_estado === 'pagado') {
+        await client.query('ROLLBACK');
+        return { encontrado: true, yaProcesado: true, codigo_grupo: pago.codigo_grupo, pago };
+      }
+
+      const idQrEsperado = pago.transaccion_id;
+      if (idQrEsperado && idQr && idQr !== idQrEsperado) {
+        await client.query('ROLLBACK');
+        return {
+          encontrado: true,
+          valido: false,
+          motivo: `idQr no coincide (esperado: ${idQrEsperado}, recibido: ${idQr})`,
+        };
+      }
+
+      if (monto !== undefined && monto !== null) {
+        const montoEsperado = normalizarMonto(pago.monto_pagado);
+        const montoRecibido = normalizarMonto(monto);
+        if (montoRecibido === null || montoEsperado === null || Math.abs(montoRecibido - montoEsperado) > 0.01) {
+          await client.query('ROLLBACK');
+          return {
+            encontrado: true,
+            valido: false,
+            motivo: `monto no coincide (esperado: ${montoEsperado}, recibido: ${monto})`,
+          };
+        }
+      }
+
+      const monedaRecibida = typeof moneda === 'string' ? moneda.toUpperCase() : null;
+      if (monedaRecibida && monedaRecibida !== 'BOB') {
+        await client.query('ROLLBACK');
+        return {
+          encontrado: true,
+          valido: false,
+          motivo: `moneda inválida (${moneda})`,
+        };
+      }
+
+      // Verificar si alguna inscripción del grupo había expirado y re-reservar cupo si es posible
+      const inscripcionesGrupo = await InscripcionVacacional.findByCodigoGrupo(pago.codigo_grupo, client);
+      let obsCupo = '';
+      for (const insc of inscripcionesGrupo) {
+        if (insc.estado === 'expirado') {
+          try {
+            await CursoVacacional.incrementarCupo(insc.curso_vacacional_id, client);
+          } catch {
+            obsCupo += ` | [AVISO: curso ${insc.curso_vacacional_id} sin cupo al llegar pago tardío]`;
+          }
+        }
+      }
+
+      const observacionPagador = ` | Pagador: ${nombreCliente || 'N/D'} CI:${documentoCliente || 'N/D'} Cuenta:${cuentaCliente || 'N/D'}${obsCupo}`;
+
+      const pagoActualizado = await PagoVacacional.marcarQrPagado(
+        pago.id,
+        {
+          transaccion_id: idQr || pago.transaccion_id,
+          numero_referencia: numeroOrdenOriginante || null,
+          banco_origen: nombreCliente || null,
+          observaciones_extra: observacionPagador,
+        },
+        client
+      );
+
+      await InscripcionVacacional.marcarPagadoPorGrupo(pago.codigo_grupo, verificadoPor, client);
+
+      await client.query('COMMIT');
+      return {
+        encontrado: true,
+        valido: true,
+        yaProcesado: false,
+        procesado: true,
+        codigo_grupo: pago.codigo_grupo,
+        pago: pagoActualizado,
+      };
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Cron job: expira inscripciones pendientes pasados 30 min, inhabilita QR en SIP y libera cupos
+   */
+  static async liberarInscripcionesVencidas() {
+    const gruposVencidos = await pool.query(`
+      SELECT DISTINCT codigo_grupo
+      FROM inscripcion_vacacional
+      WHERE estado = 'pendiente'
+        AND pago_verificado = false
+        AND fecha_limite_pago IS NOT NULL
+        AND fecha_limite_pago < CURRENT_TIMESTAMP
+        AND deleted_at IS NULL
+    `);
+
+    let liberados = 0;
+
+    for (const { codigo_grupo } of gruposVencidos.rows) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+
+        const inscripciones = await client.query(
+          `SELECT id, curso_vacacional_id, estado
+           FROM inscripcion_vacacional
+           WHERE codigo_grupo = $1
+             AND estado = 'pendiente'
+             AND pago_verificado = false
+             AND deleted_at IS NULL
+           FOR UPDATE`,
+          [codigo_grupo]
+        );
+
+        if (inscripciones.rows.length === 0) {
+          await client.query('ROLLBACK');
+          continue;
+        }
+
+        const pago = await PagoVacacional.findUltimoPorGrupo(codigo_grupo, client);
+        if (pago && pago.metodo_pago === 'qr' && pago.qr_estado === 'generado') {
+          if (pago.qr_data) {
+            try {
+              await inhabilitarQR(pago.qr_data);
+            } catch (sipErr) {
+              console.warn(`[VacacionalCron] No se pudo inhabilitar QR ${pago.qr_data}: ${sipErr.message}`);
+            }
+          }
+          await PagoVacacional.marcarQrExpirado(pago.id, client);
+        }
+
+        await client.query(
+          `UPDATE inscripcion_vacacional
+           SET estado = 'expirado',
+               updated_at = CURRENT_TIMESTAMP
+           WHERE codigo_grupo = $1
+             AND estado = 'pendiente'
+             AND deleted_at IS NULL`,
+          [codigo_grupo]
+        );
+
+        for (const row of inscripciones.rows) {
+          await CursoVacacional.decrementarCupo(row.curso_vacacional_id, client);
+        }
+
+        await client.query('COMMIT');
+        liberados++;
+      } catch (error) {
+        await client.query('ROLLBACK');
+        console.error(`[VacacionalCron] Error al expirar grupo ${codigo_grupo}:`, error.message);
+      } finally {
+        client.release();
+      }
+    }
+
+    return { liberados };
   }
 }
 

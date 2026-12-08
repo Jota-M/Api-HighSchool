@@ -80,6 +80,7 @@ import pdcRoutes from './routes/pdcRoutes.js';
 // Modelo y servicio para limpiezas periódicas
 import Sesion from './models/Sesion.js';
 import { liberarPedidosVencidos } from './services/pedidoProductoService.js';
+import CursoVacacionalService from './services/cursoVacacionalService.js';
 
 // Importar pool para DB
 import { pool } from './db/pool.js';
@@ -331,5 +332,16 @@ setInterval(async () => {
     console.error('Error al liberar pedidos de productos vencidos:', error);
   }
 }, 30 * 60 * 1000);
+
+setInterval(async () => {
+  try {
+    const { liberados } = await CursoVacacionalService.liberarInscripcionesVencidas();
+    if (liberados > 0) {
+      console.log(`[VacacionalCron] ${liberados} grupos de inscripción vencidos liberados.`);
+    }
+  } catch (error) {
+    console.error('Error al liberar inscripciones vacacionales vencidas:', error);
+  }
+}, 5 * 60 * 1000);
 
 export default app;

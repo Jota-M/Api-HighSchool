@@ -1,5 +1,6 @@
 // routes/cursoVacacionalRoutes.js
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import CursoVacacionalController from '../controllers/cursoVacacionalController.js';
 import InscripcionVacacionalPDFController from '../controllers/inscripcionVacacionalPDFController.js';
 import CertificadoVacacionalController from '../controllers/certificadoVacacionalController.js';
@@ -7,6 +8,17 @@ import { authenticate, authorize, logActivity } from '../Middlewares/auth.js';
 import { upload, handleMulterError } from '../Middlewares/uploadMiddleware.js';
 
 const router = express.Router();
+
+const publicInscripcionLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: 'Demasiados intentos de inscripción desde esta IP. Intenta nuevamente en unos minutos.'
+  }
+});
 
 // ==========================================
 // RUTAS PÚBLICAS (sin autenticación)
@@ -40,12 +52,22 @@ router.get(
   CursoVacacionalController.obtenerCurso
 );
 
-// Inscripción
+// Inscripción (SIP QR)
 router.post(
   '/publico/inscribir',
-  upload.single('comprobante'),
-  handleMulterError,
+  publicInscripcionLimiter,
   CursoVacacionalController.inscribir
+);
+
+router.get(
+  '/publico/inscripciones/grupo/:codigo_grupo/estado-qr',
+  CursoVacacionalController.verificarEstadoQR
+);
+
+router.post(
+  '/publico/inscripciones/grupo/:codigo_grupo/regenerar-qr',
+  publicInscripcionLimiter,
+  CursoVacacionalController.regenerarQR
 );
 
 // ✅ PDF PÚBLICO (sin autenticación)
@@ -70,6 +92,30 @@ router.get(
   authenticate,
   authorize('curso_vacacional.ver'),
   CursoVacacionalController.obtenerPaquete
+);
+
+router.post(
+  '/paquetes',
+  authenticate,
+  authorize('curso_vacacional.crear'),
+  logActivity('crear_paquete_vacacional', 'paquete_vacacional'),
+  CursoVacacionalController.crearPaquete
+);
+
+router.put(
+  '/paquetes/:id',
+  authenticate,
+  authorize('curso_vacacional.actualizar'),
+  logActivity('actualizar_paquete_vacacional', 'paquete_vacacional'),
+  CursoVacacionalController.actualizarPaquete
+);
+
+router.delete(
+  '/paquetes/:id',
+  authenticate,
+  authorize('curso_vacacional.eliminar'),
+  logActivity('eliminar_paquete_vacacional', 'paquete_vacacional'),
+  CursoVacacionalController.eliminarPaquete
 );
 
 // ==========================================
@@ -197,8 +243,6 @@ router.post(
   '/inscripciones',
   authenticate,
   authorize('curso_vacacional.crear'),
-  upload.single('comprobante'),
-  handleMulterError,
   logActivity('crear_inscripcion_vacacional', 'inscripcion_vacacional'),
   CursoVacacionalController.inscribir
 );
@@ -230,6 +274,14 @@ router.put(
   authorize('curso_vacacional.actualizar'),
   logActivity('actualizar_inscripcion_vacacional', 'inscripcion_vacacional'),
   CursoVacacionalController.actualizarInscripcion
+);
+
+router.post(
+  '/inscripciones/grupo/:codigo_grupo/consultar-sip',
+  authenticate,
+  authorize('curso_vacacional.verificar_pago'),
+  logActivity('consultar_sip_vacacional', 'pago_vacacional'),
+  CursoVacacionalController.consultarEstadoSIP
 );
 
 router.post(

@@ -331,20 +331,20 @@ class InscripcionVacacionalPDFController {
 
     // Método de pago
     const metodoPagoTexto = {
-      'transferencia': 'Transferencia bancaria',
       'efectivo': 'Efectivo',
-      'qr': 'Código QR',
-      'tarjeta': 'Tarjeta de crédito/débito'
+      'qr': 'Código QR (SIP - Banco BISA)',
     };
 
     doc.fontSize(9)
        .font('Helvetica')
        .fillColor(lightGray)
-       .text(`Método de pago: ${metodoPagoTexto[inscripcion.metodo_pago] || inscripcion.metodo_pago}`, 
+       .text(`Método de pago: ${metodoPagoTexto[inscripcion.metodo_pago] || inscripcion.metodo_pago || 'N/A'}`,
          60, currentY);
 
-    if (inscripcion.numero_comprobante) {
-      doc.text(` | N° Comprobante: ${inscripcion.numero_comprobante}`, { continued: true });
+    if (inscripcion.numero_referencia) {
+      doc.text(` | N° Operación SIP: ${inscripcion.numero_referencia}`, { continued: true });
+    } else if (inscripcion.recibo_interno) {
+      doc.text(` | Recibo: ${inscripcion.recibo_interno}`, { continued: true });
     }
 
     currentY += 40;
@@ -487,7 +487,7 @@ class InscripcionVacacionalPDFController {
     doc.fontSize(7)
        .font('Helvetica')
        .fillColor(lightGray)
-       .text(`C.I.: ${inscripcion.email_tutor || ''}`, 360, firmaY + 68);
+       .text(`Tel.: ${inscripcion.telefono_tutor || ''}`, 360, firmaY + 68);
 
     // PIE DE PÁGINA
     const footerY = 730;
