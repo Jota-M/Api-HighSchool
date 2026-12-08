@@ -1029,6 +1029,17 @@ class CursoVacacionalController {
         cursosValidados.push(curso);
       }
 
+      if (cursosValidados.length > 1) {
+        const cruceInterno = CursoVacacionalService.verificarConflictosEntreCursos(cursosValidados);
+        if (cruceInterno.conflicto) {
+          await client.query('ROLLBACK');
+          return res.status(409).json({
+            success: false,
+            message: `Cruce de horario entre "${cruceInterno.cursoA.nombre}" y "${cruceInterno.cursoB.nombre}" (${cruceInterno.dias_comunes.join(', ')})`
+          });
+        }
+      }
+
       // Calcular monto en el servidor
       const montoCalculado = paqueteSeleccionado
         ? Number(paqueteSeleccionado.precio)

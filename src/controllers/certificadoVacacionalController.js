@@ -1,5 +1,6 @@
 // controllers/certificadoVacacionalController.js
 import PDFDocument from 'pdfkit';
+import { pool } from '../db/pool.js';
 import { InscripcionVacacional } from '../models/CursoVacacional.js';
 import ActividadLog from '../models/actividadLog.js';
 import RequestInfo from '../utils/requestInfo.js';
@@ -557,6 +558,85 @@ class CertificadoVacacionalController {
       res.status(500).json({
         success: false,
         message: 'Error al listar: ' + error.message
+      });
+    }
+  }
+
+  /**
+   * Verificación pública de autenticidad de certificado por código_inscripcion
+   * GET /cursos-vacacionales/publico/verificar-certificado/:codigo
+   */
+  static async verificarCertificado(req, res) {
+    try {
+      const { codigo } = req.params;
+
+      if (!codigo || !codigo.trim()) {
+        return res.status(400).json({
+          success: false,
+          valido: false,
+          message: 'Código de certificado requerido'
+        });
+      }
+
+      const query = `
+        SELECT
+          iv.codigo_inscripcion,
+          iv.nombres,
+          iv.apellido_paterno,
+          iv.apellido_materno,
+          iv.estado,
+          iv.updated_at,
+          cv.nombre as curso_nombre,
+          cv.codigo as curso_codigo,
+          cv.fecha_inicio,
+          cv.fecha_fin,
+          pv.nombre as periodo_nombre,
+          pv.tipo as periodo_tipo
+        FROM inscripcion_vacacional iv
+        INNER JOIN curso_vacacional cv ON iv.curso_vacacional_id = cv.id
+        INNER JOIN periodo_vacacional pv ON cv.periodo_vacacional_id = pv.id
+        WHERE iv.codigo_inscripcion = $1
+          AND iv.deleted_at IS NULL
+        LIMIT 1
+      `;
+
+      const result = await pool.query(query, [codigo.trim()]);
+      const row = result.rows[0];
+
+      if (!row || row.estado !== 'completado') {
+        return res.status(404).json({
+          success: false,
+          valido: false,
+          message: 'Certificado no encontrado o aún no ha sido emitido'
+        });
+      }
+
+      const estudiante = [row.nombres, row.apellido_paterno, row.apellido_materno]
+        .filter(Boolean)
+        .join(' ');
+
+      res.json({
+        success: true,
+        valido: true,
+        data: {
+          codigo_inscripcion: row.codigo_inscripcion,
+          estudiante,
+          curso_nombre: row.curso_nombre,
+          curso_codigo: row.curso_codigo,
+          periodo_nombre: row.periodo_nombre,
+          periodo_tipo: row.periodo_tipo,
+          fecha_inicio: row.fecha_inicio,
+          fecha_fin: row.fecha_fin,
+          fecha_emision: row.updated_at,
+          institucion: 'Unidad Educativa Particular La Voz de Cristo'
+        }
+      });
+    } catch (error) {
+      console.error('Error al verificar certificado:', error);
+      res.status(500).json({
+        success: false,
+        valido: false,
+        message: 'Error al verificar certificado: ' + error.message
       });
     }
   }

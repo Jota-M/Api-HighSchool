@@ -3,6 +3,51 @@ import { pool } from '../db/pool.js';
 import { PeriodoVacacional, CursoVacacional, PagoVacacional, InscripcionVacacional } from '../models/CursoVacacional.js';
 import { inhabilitarQR } from './sipService.js';
 
+function normalizarDias(diasSemana) {
+  if (!diasSemana) return [];
+  return diasSemana
+    .split(',')
+    .map((d) =>
+      d
+        .trim()
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+    )
+    .filter(Boolean);
+}
+
+function haySolapamientoHorario(cursoA, cursoB) {
+  const diasA = normalizarDias(cursoA?.dias_semana);
+  const diasB = normalizarDias(cursoB?.dias_semana);
+
+  if (diasA.length === 0 || diasB.length === 0) return null;
+
+  const diasComunes = diasA.filter((dia) => diasB.includes(dia));
+  if (diasComunes.length === 0) return null;
+
+  if (cursoA.fecha_inicio && cursoA.fecha_fin && cursoB.fecha_inicio && cursoB.fecha_fin) {
+    const iniA = new Date(cursoA.fecha_inicio);
+    const finA = new Date(cursoA.fecha_fin);
+    const iniB = new Date(cursoB.fecha_inicio);
+    const finB = new Date(cursoB.fecha_fin);
+    if (finA < iniB || finB < iniA) return null;
+  }
+
+  const inicioA = cursoA.hora_inicio?.toString().slice(0, 5);
+  const finA = cursoA.hora_fin?.toString().slice(0, 5);
+  const inicioB = cursoB.hora_inicio?.toString().slice(0, 5);
+  const finB = cursoB.hora_fin?.toString().slice(0, 5);
+
+  if (!inicioA || !finA || !inicioB || !finB) return null;
+
+  if (inicioA < finB && finA > inicioB) {
+    return { dias_comunes: diasComunes };
+  }
+
+  return null;
+}
+
 function normalizarMonto(valor) {
   const numero = Number(valor);
   return Number.isFinite(numero) ? Number(numero.toFixed(2)) : null;
@@ -306,7 +351,9 @@ class CursoVacacionalService {
         cv.nombre,
         cv.dias_semana,
         cv.hora_inicio,
-        cv.hora_fin
+        cv.hora_fin,
+        cv.fecha_inicio,
+        cv.fecha_fin
       FROM inscripcion_vacacional iv
       INNER JOIN curso_vacacional cv ON iv.curso_vacacional_id = cv.id
       WHERE iv.ci = $1 
@@ -322,42 +369,41 @@ class CursoVacacionalService {
       return { conflicto: false };
     }
 
-    // Obtener datos del curso nuevo
     const cursoNuevo = await CursoVacacional.findById(curso_id);
-    
-    // Verificar solapamiento de horarios
+
     for (const cursoExistente of result.rows) {
-      const diasNuevo = cursoNuevo.dias_semana?.split(',') || [];
-      const diasExistente = cursoExistente.dias_semana?.split(',') || [];
-      
-      // Verificar si hay días en común
-      const diasComunes = diasNuevo.filter(dia => diasExistente.includes(dia));
-      
-      if (diasComunes.length > 0) {
-        // Verificar solapamiento de horarios
-        const horaInicioNuevo = cursoNuevo.hora_inicio;
-        const horaFinNuevo = cursoNuevo.hora_fin;
-        const horaInicioExistente = cursoExistente.hora_inicio;
-        const horaFinExistente = cursoExistente.hora_fin;
-
-        if (horaInicioNuevo && horaFinNuevo && horaInicioExistente && horaFinExistente) {
-          const hayConflicto = (
-            (horaInicioNuevo >= horaInicioExistente && horaInicioNuevo < horaFinExistente) ||
-            (horaFinNuevo > horaInicioExistente && horaFinNuevo <= horaFinExistente) ||
-            (horaInicioNuevo <= horaInicioExistente && horaFinNuevo >= horaFinExistente)
-          );
-
-          if (hayConflicto) {
-            return {
-              conflicto: true,
-              curso_conflictivo: cursoExistente,
-              dias_comunes: diasComunes
-            };
-          }
-        }
+      const cruce = haySolapamientoHorario(cursoNuevo, cursoExistente);
+      if (cruce) {
+        return {
+          conflicto: true,
+          curso_conflictivo: cursoExistente,
+          dias_comunes: cruce.dias_comunes
+        };
       }
     }
 
+    return { conflicto: false };
+  }
+
+  /**
+   * Verifica si existen cruces de horario entre los cursos seleccionados en una misma inscripción/paquete
+   */
+  static verificarConflictosEntreCursos(cursosLista = []) {
+    for (let i = 0; i < cursosLista.length; i++) {
+      for (let j = i + 1; j < cursosLista.length; j++) {
+        const cursoA = cursosLista[i];
+        const cursoB = cursosLista[j];
+        const cruce = haySolapamientoHorario(cursoA, cursoB);
+        if (cruce) {
+          return {
+            conflicto: true,
+            cursoA,
+            cursoB,
+            dias_comunes: cruce.dias_comunes,
+          };
+        }
+      }
+    }
     return { conflicto: false };
   }
 

@@ -76,6 +76,12 @@ router.get(
   InscripcionVacacionalPDFController.generarPDF
 );
 
+// ✅ VERIFICACIÓN PÚBLICA DE CERTIFICADO (QR)
+router.get(
+  '/publico/verificar-certificado/:codigo',
+  CertificadoVacacionalController.verificarCertificado
+);
+
 // ==========================================
 // PAQUETES VACACIONALES (protegidas)
 // ==========================================
