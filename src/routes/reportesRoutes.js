@@ -2,6 +2,7 @@
 import express from 'express';
 import ReportesMatriculaController from '../controllers/reportes/reportesMatriculaController.js';
 import ReportesPreInscripcionController from '../controllers/reportes/reportesPreInscripcionController.js';
+import ReportesPreliminar2027Controller from '../controllers/reportes/reportesPreliminar2027Controller.js';
 import { authenticate, authorize, logActivity } from '../Middlewares/auth.js';
 
 const router = express.Router();
@@ -63,6 +64,18 @@ router.get(
   authorize('reportes.leer'),
   logActivity('generar_reporte_preinscripcion_estadistico', 'reportes'),
   ReportesPreInscripcionController.reporteEstadistico
+);
+
+// ==========================================
+// 📋 REPORTE PRELIMINAR DE ESTUDIANTES 2027
+// ==========================================
+
+// GET /api/reportes/preliminar-2027?grado_id=X&turno_id=Y&tipo_estudiante=todos&formato=pdf
+router.get(
+  '/preliminar-2027',
+  authorize('reportes.leer'),
+  logActivity('generar_reporte_preliminar_2027', 'reportes'),
+  ReportesPreliminar2027Controller.generarReporte
 );
 
 export default router;
