@@ -824,7 +824,7 @@ class InscripcionVacacional {
     const {
       codigo_inscripcion, codigo_grupo, paquete_id, curso_vacacional_id,
       nombres, apellido_paterno, apellido_materno, fecha_nacimiento, ci,
-      genero, telefono, email, nombre_tutor, telefono_tutor, email_tutor,
+      genero, telefono, email, nombre_tutor, ci_tutor, telefono_tutor,
       parentesco_tutor, estado, observaciones,
       pago_verificado, verificado_por, fecha_verificacion,
       fecha_limite_pago,
@@ -834,7 +834,7 @@ class InscripcionVacacional {
       INSERT INTO inscripcion_vacacional (
         codigo_inscripcion, codigo_grupo, paquete_id, curso_vacacional_id,
         nombres, apellido_paterno, apellido_materno, fecha_nacimiento, ci,
-        genero, telefono, email, nombre_tutor, telefono_tutor, email_tutor,
+        genero, telefono, email, nombre_tutor, ci_tutor, telefono_tutor,
         parentesco_tutor, estado, observaciones,
         pago_verificado, verificado_por, fecha_verificacion, fecha_limite_pago
       )
@@ -857,8 +857,8 @@ class InscripcionVacacional {
       telefono || null,
       email || null,
       nombre_tutor,
+      ci_tutor || null,
       telefono_tutor,
-      email_tutor || null,
       parentesco_tutor || null,
       estado || 'pendiente',
       observaciones || null,
@@ -1153,16 +1153,16 @@ class InscripcionVacacional {
   static async update(id, data) {
     const {
       nombres, apellido_paterno, apellido_materno, fecha_nacimiento,
-      ci, genero, telefono, email, nombre_tutor, telefono_tutor,
-      email_tutor, parentesco_tutor, observaciones
+      ci, genero, telefono, email, nombre_tutor, ci_tutor, telefono_tutor,
+      parentesco_tutor, observaciones
     } = data;
 
     const query = `
       UPDATE inscripcion_vacacional
       SET nombres = $1, apellido_paterno = $2, apellido_materno = $3,
           fecha_nacimiento = $4, ci = $5, genero = $6, telefono = $7,
-          email = $8, nombre_tutor = $9, telefono_tutor = $10,
-          email_tutor = $11, parentesco_tutor = $12, observaciones = $13,
+          email = $8, nombre_tutor = $9, ci_tutor = $10, telefono_tutor = $11,
+          parentesco_tutor = $12, observaciones = $13,
           updated_at = CURRENT_TIMESTAMP
       WHERE id = $14 AND deleted_at IS NULL
       RETURNING *
@@ -1170,8 +1170,8 @@ class InscripcionVacacional {
 
     const result = await pool.query(query, [
       nombres, apellido_paterno, apellido_materno, fecha_nacimiento,
-      ci, genero, telefono, email, nombre_tutor, telefono_tutor,
-      email_tutor, parentesco_tutor, observaciones, id
+      ci, genero, telefono, email, nombre_tutor, ci_tutor, telefono_tutor,
+      parentesco_tutor, observaciones, id
     ]);
 
     return result.rows[0];

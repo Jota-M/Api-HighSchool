@@ -880,7 +880,7 @@ class CursoVacacionalController {
         paquete_id,
         nombres, apellido_paterno, apellido_materno,
         fecha_nacimiento, ci, genero, telefono, email, nombre_tutor,
-        telefono_tutor, email_tutor, parentesco_tutor,
+        ci_tutor, telefono_tutor, parentesco_tutor,
         metodo_pago,
         observaciones_pago,
         observaciones
@@ -1086,8 +1086,8 @@ class CursoVacacionalController {
           telefono,
           email,
           nombre_tutor,
+          ci_tutor,
           telefono_tutor,
-          email_tutor,
           parentesco_tutor,
           estado: estadoInicial,
           pago_verificado: pagoVerificado,
@@ -1675,8 +1675,8 @@ class CursoVacacionalController {
       const { id } = req.params;
       const {
         nombres, apellido_paterno, apellido_materno, fecha_nacimiento,
-        ci, genero, telefono, email, nombre_tutor, telefono_tutor,
-        email_tutor, parentesco_tutor, observaciones
+        ci, genero, telefono, email, nombre_tutor, ci_tutor, telefono_tutor,
+        parentesco_tutor, observaciones
       } = req.body;
 
       const inscripcionExistente = await InscripcionVacacional.findById(id);
@@ -1689,8 +1689,8 @@ class CursoVacacionalController {
 
       const inscripcionActualizada = await InscripcionVacacional.update(id, {
         nombres, apellido_paterno, apellido_materno, fecha_nacimiento,
-        ci, genero, telefono, email, nombre_tutor, telefono_tutor,
-        email_tutor, parentesco_tutor, observaciones
+        ci, genero, telefono, email, nombre_tutor, ci_tutor, telefono_tutor,
+        parentesco_tutor, observaciones
       });
 
       const reqInfo = RequestInfo.extract(req);

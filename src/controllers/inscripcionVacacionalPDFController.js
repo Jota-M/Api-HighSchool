@@ -423,6 +423,8 @@ class InscripcionVacacionalPDFController {
       inscripcion.apellido_materno,
     ].filter(Boolean).join(' ');
 
+    const ciTutor = inscripcion.ci_tutor || null;
+
     doc.fontSize(7).font('Helvetica').fillColor(lightGray).text('Recibí de (Tutor):', 50, y);
     doc.fontSize(7).font('Helvetica').fillColor(lightGray).text('Estudiante:', 315, y);
 
@@ -436,7 +438,7 @@ class InscripcionVacacionalPDFController {
     y += 10;
 
     doc.fontSize(6.5).font('Helvetica').fillColor(lightGray)
-      .text(`Tel.: ${inscripcion.telefono_tutor || 'N/A'}`, 50, y, { width: 255, lineBreak: false, ellipsis: true });
+      .text(`C.I.: ${ciTutor || 'N/A'} | Tel.: ${inscripcion.telefono_tutor || 'N/A'}`, 50, y, { width: 255, lineBreak: false, ellipsis: true });
     doc.fontSize(6.5).font('Helvetica').fillColor(lightGray)
       .text(`C.I.: ${inscripcion.ci || 'N/A'} | Grupo: ${inscripcion.codigo_grupo || 'N/A'}`, 315, y, { width: 257, lineBreak: false, ellipsis: true });
 
@@ -556,9 +558,9 @@ class InscripcionVacacionalPDFController {
     doc.fontSize(6).font('Helvetica').fillColor(lightGray).text('Tutor:', 70, firmaY + 31);
     doc.fontSize(7).font('Helvetica-Bold').fillColor(darkGray)
       .text(inscripcion.nombre_tutor || 'N/D', 92, firmaY + 31, { width: 120, lineBreak: false, ellipsis: true });
-    doc.fontSize(6).font('Helvetica').fillColor(lightGray).text('Tel.:', 70, firmaY + 42);
+    doc.fontSize(6).font('Helvetica').fillColor(lightGray).text('C.I.:', 70, firmaY + 42);
     doc.fontSize(7).font('Helvetica-Bold').fillColor(darkGray)
-      .text(inscripcion.telefono_tutor || 'N/A', 92, firmaY + 42, { width: 120, lineBreak: false, ellipsis: true });
+      .text(ciTutor || 'N/A', 92, firmaY + 42, { width: 120, lineBreak: false, ellipsis: true });
 
     // Lado derecho - Institución / Verificación
     doc.fontSize(6).font('Helvetica-Oblique').fillColor(lightGray)

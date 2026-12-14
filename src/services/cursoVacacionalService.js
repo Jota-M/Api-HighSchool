@@ -280,12 +280,12 @@ class CursoVacacionalService {
       errores.push('El nombre del tutor es requerido (mínimo 3 caracteres)');
     }
 
-    if (!datos.telefono_tutor || datos.telefono_tutor.length < 7) {
-      errores.push('El teléfono del tutor es requerido (mínimo 7 dígitos)');
+    if (datos.ci_tutor && (datos.ci_tutor.trim().length < 5 || datos.ci_tutor.trim().length > 20)) {
+      errores.push('El CI del tutor debe tener entre 5 y 20 caracteres');
     }
 
-    if (datos.email_tutor && !this.validarEmail(datos.email_tutor)) {
-      errores.push('El email del tutor no es válido');
+    if (!datos.telefono_tutor || datos.telefono_tutor.length < 7) {
+      errores.push('El teléfono del tutor es requerido (mínimo 7 dígitos)');
     }
 
     // Validar pago
