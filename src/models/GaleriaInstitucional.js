@@ -7,7 +7,7 @@ class GaleriaInstitucional {
     // de fechas (o sin fechas, que equivale a "siempre vigente").
     static async findVigentes() {
         const result = await pool.query(`
-      SELECT id, titulo, imagen_url, orden, fecha_inicio, fecha_fin
+      SELECT id, titulo, descripcion, etiqueta, enlace_url, texto_boton, imagen_url, orden, fecha_inicio, fecha_fin
       FROM galeria_institucional
       WHERE activo = true
         AND (fecha_inicio IS NULL OR fecha_inicio <= CURRENT_DATE)
@@ -73,16 +73,17 @@ class GaleriaInstitucional {
 
     static async create(data) {
         const {
-            titulo, imagen_url, cloudinary_public_id,
+            titulo, etiqueta = null, descripcion = null, enlace_url = null, texto_boton = null,
+            imagen_url, cloudinary_public_id,
             orden = 0, fecha_inicio = null, fecha_fin = null, creado_por
         } = data;
 
         const result = await pool.query(
             `INSERT INTO galeria_institucional
-        (titulo, imagen_url, cloudinary_public_id, orden, fecha_inicio, fecha_fin, creado_por)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+        (titulo, etiqueta, descripcion, enlace_url, texto_boton, imagen_url, cloudinary_public_id, orden, fecha_inicio, fecha_fin, creado_por)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
        RETURNING *`,
-            [titulo, imagen_url, cloudinary_public_id, orden, fecha_inicio, fecha_fin, creado_por]
+            [titulo, etiqueta, descripcion, enlace_url, texto_boton, imagen_url, cloudinary_public_id, orden, fecha_inicio, fecha_fin, creado_por]
         );
         return result.rows[0];
     }
@@ -91,7 +92,10 @@ class GaleriaInstitucional {
     // así el front puede mandar nada más que lo que cambió (ej. solo el
     // título, sin tener que reenviar la imagen).
     static async update(id, data) {
-        const campos = ['titulo', 'imagen_url', 'cloudinary_public_id', 'orden', 'fecha_inicio', 'fecha_fin', 'activo'];
+        const campos = [
+            'titulo', 'etiqueta', 'descripcion', 'enlace_url', 'texto_boton',
+            'imagen_url', 'cloudinary_public_id', 'orden', 'fecha_inicio', 'fecha_fin', 'activo'
+        ];
         const sets = [];
         const params = [];
         let p = 1;

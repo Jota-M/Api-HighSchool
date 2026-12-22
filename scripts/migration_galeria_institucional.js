@@ -24,6 +24,10 @@ async function migrate() {
       CREATE TABLE IF NOT EXISTS galeria_institucional (
         id                     SERIAL PRIMARY KEY,
         titulo                 VARCHAR(150) NOT NULL,
+        etiqueta               VARCHAR(40),
+        descripcion            VARCHAR(300),
+        enlace_url             TEXT,
+        texto_boton            VARCHAR(60),
         imagen_url             TEXT NOT NULL,
         cloudinary_public_id   TEXT,
         orden                  INTEGER NOT NULL DEFAULT 0,

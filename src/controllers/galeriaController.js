@@ -2,6 +2,31 @@
 import GaleriaInstitucional from '../models/GaleriaInstitucional.js';
 import UploadImage from '../utils/uploadImage.js';
 
+function normalizarTextoOpcional(valor, maxLen) {
+    if (valor === undefined || valor === null) return null;
+    const limpio = String(valor).trim();
+    if (!limpio) return null;
+    return limpio.slice(0, maxLen);
+}
+
+function normalizarEnlaceUrl(valor) {
+    if (valor === undefined || valor === null) return { ok: true, value: null };
+    const limpio = String(valor).trim();
+    if (!limpio) return { ok: true, value: null };
+
+    const esRutaInterna = limpio.startsWith('/') && !limpio.startsWith('//');
+    const esUrlHttp = /^https?:\/\/.+/i.test(limpio);
+
+    if (!esRutaInterna && !esUrlHttp) {
+        return {
+            ok: false,
+            message: 'El enlace debe ser una ruta interna (ej. /cursos-vacacionales) o una URL http(s)://'
+        };
+    }
+
+    return { ok: true, value: limpio };
+}
+
 class GaleriaController {
     // ─── GET /api/galeria/vigentes ─────────────────────────────────────────
     // Pública (sin autenticación) — la usa el modal/carrusel del home
@@ -51,7 +76,7 @@ class GaleriaController {
     // fecha_inicio?, fecha_fin?
     static async crear(req, res) {
         try {
-            const { titulo, orden, fecha_inicio, fecha_fin } = req.body;
+            const { titulo, etiqueta, descripcion, enlace_url, texto_boton, orden, fecha_inicio, fecha_fin } = req.body;
 
             if (!titulo || !titulo.trim()) {
                 return res.status(400).json({ success: false, message: 'El título es requerido' });
@@ -60,10 +85,19 @@ class GaleriaController {
                 return res.status(400).json({ success: false, message: 'La imagen es requerida' });
             }
 
+            const enlaceValidado = normalizarEnlaceUrl(enlace_url);
+            if (!enlaceValidado.ok) {
+                return res.status(400).json({ success: false, message: enlaceValidado.message });
+            }
+
             const subida = await UploadImage.uploadFromBuffer(req.file.buffer, 'galeria_institucional');
 
             const foto = await GaleriaInstitucional.create({
                 titulo: titulo.trim(),
+                etiqueta: normalizarTextoOpcional(etiqueta, 40),
+                descripcion: normalizarTextoOpcional(descripcion, 300),
+                enlace_url: enlaceValidado.value,
+                texto_boton: normalizarTextoOpcional(texto_boton, 60),
                 imagen_url: subida.url,
                 cloudinary_public_id: subida.public_id,
                 orden: orden ? parseInt(orden) : 0,
@@ -89,9 +123,19 @@ class GaleriaController {
                 return res.status(404).json({ success: false, message: 'Foto no encontrada' });
             }
 
-            const { titulo, orden, fecha_inicio, fecha_fin, activo } = req.body;
+            const { titulo, etiqueta, descripcion, enlace_url, texto_boton, orden, fecha_inicio, fecha_fin, activo } = req.body;
             const data = {};
             if (titulo !== undefined) data.titulo = titulo.trim();
+            if (etiqueta !== undefined) data.etiqueta = normalizarTextoOpcional(etiqueta, 40);
+            if (descripcion !== undefined) data.descripcion = normalizarTextoOpcional(descripcion, 300);
+            if (enlace_url !== undefined) {
+                const enlaceValidado = normalizarEnlaceUrl(enlace_url);
+                if (!enlaceValidado.ok) {
+                    return res.status(400).json({ success: false, message: enlaceValidado.message });
+                }
+                data.enlace_url = enlaceValidado.value;
+            }
+            if (texto_boton !== undefined) data.texto_boton = normalizarTextoOpcional(texto_boton, 60);
             if (orden !== undefined) data.orden = parseInt(orden);
             if (fecha_inicio !== undefined) data.fecha_inicio = fecha_inicio || null;
             if (fecha_fin !== undefined) data.fecha_fin = fecha_fin || null;
