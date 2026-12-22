@@ -6,6 +6,18 @@ import { upload, handleMulterError } from '../Middlewares/uploadMiddleware.js';
 
 const router = express.Router();
 
+// =============================================================================
+// LECTURA PÚBLICA (sin autenticación)
+// =============================================================================
+
+/**
+ * GET /api/galeria/vigentes
+ * Fotos activas y dentro de su rango de fechas — las que se ven HOY en
+ * el carrusel/modal del home (web pública y app). Debe ir ANTES de
+ * router.use(authenticate) y de /:id.
+ */
+router.get('/vigentes', GaleriaController.vigentes);
+
 router.use(authenticate);
 
 // ─── Middleware de validación de :id numérico ──────────────────────────────
@@ -17,17 +29,6 @@ const validarIdNumerico = (req, res, next) => {
     req.params.id = id;
     next();
 };
-
-// =============================================================================
-// LECTURA PÚBLICA (cualquier rol logueado)
-// =============================================================================
-
-/**
- * GET /api/galeria/vigentes
- * Fotos activas y dentro de su rango de fechas — las que se ven HOY en
- * el carrusel del home (app y web). Debe ir ANTES de /:id.
- */
-router.get('/vigentes', GaleriaController.vigentes);
 
 // =============================================================================
 // GESTIÓN (admin / secretaría)

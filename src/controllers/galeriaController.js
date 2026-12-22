@@ -4,8 +4,8 @@ import UploadImage from '../utils/uploadImage.js';
 
 class GaleriaController {
     // ─── GET /api/galeria/vigentes ─────────────────────────────────────────
-    // Pública para cualquier rol logueado — la usa el carrusel del home
-    // (app y web). Solo authenticate, sin permiso de módulo.
+    // Pública (sin autenticación) — la usa el modal/carrusel del home
+    // (web pública y app).
     static async vigentes(req, res) {
         try {
             const fotos = await GaleriaInstitucional.findVigentes();
