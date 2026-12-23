@@ -29,4 +29,23 @@ router.patch(
   PadreController.cancelarPermiso
 );
 
+/**
+ * GET /padre/libreta/:matricula_id
+ * Estructura JSON de la Libreta Escolar Electrónica para la vista del padre + materias de apoyo.
+ */
+router.get(
+  '/libreta/:matricula_id',
+  PadreController.obtenerLibretaJSON
+);
+
+/**
+ * GET /padre/libreta/:matricula_id/pdf
+ * Descarga la Libreta Escolar Electrónica oficial del hijo (Inicial, Primaria o Secundaria).
+ * Valida estrictamente que la matrícula pertenezca a un hijo del padre autenticado.
+ */
+router.get(
+  '/libreta/:matricula_id/pdf',
+  PadreController.descargarLibretaPDF
+);
+
 export default router;
