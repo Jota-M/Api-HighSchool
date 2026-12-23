@@ -53,6 +53,7 @@ export const adaptacionSignificativaSchema = z
 
 export const pdcContenidoSchema = z
   .object({
+    objetivo_holistico_nivel: plainText(2000, 0).optional().nullable(),
     objetivo_aprendizaje: plainText(),
     bloques: z.array(bloqueSchema).min(1).max(12),
     criterios: criteriosSchema,
@@ -78,6 +79,16 @@ export const crearPdcSchema = z
     prompt_adicional: plainText(500, 0).optional().nullable(),
     adaptaciones_generales: z.boolean().default(true),
     adaptaciones_significativas: z.boolean().default(false),
+    estudiantes_adaptaciones: z
+      .array(
+        z.object({
+          estudiante: plainText(100, 1),
+          dificultad: plainText(300, 2),
+          nivel: plainText(100, 0).optional().default('Nivel 1 Básico'),
+        })
+      )
+      .max(15)
+      .optional(),
   })
   .refine((data) => data.fecha_fin >= data.fecha_inicio, {
     message: 'La fecha de fin no puede ser menor que la fecha de inicio',

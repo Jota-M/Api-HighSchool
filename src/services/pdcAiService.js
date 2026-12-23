@@ -6,6 +6,7 @@ import {
   bloqueSchema,
 } from '../schemas/pdcSchemas.js';
 import {
+  OBJETIVO_HOLISTICO_NIVEL_DEFAULT,
   PDC_SYSTEM_PROMPT,
   buildGeneracionPrompt,
   buildRegeneracionPrompt,
@@ -62,6 +63,7 @@ function buildStubContenido({
   semanas,
   adaptaciones_generales,
   adaptaciones_significativas,
+  estudiantes_adaptaciones,
   restriccion,
 }) {
   const temas = parseTemasInput(contenidos, semanas);
@@ -84,34 +86,42 @@ function buildStubContenido({
   });
 
   return {
-    objetivo_aprendizaje: `Fortalecemos la comprensión crítica y el trabajo colaborativo mediante el estudio de ${temas[0]} para resolver situaciones de nuestra comunidad educativa.`,
+    objetivo_holistico_nivel: OBJETIVO_HOLISTICO_NIVEL_DEFAULT,
+    objetivo_aprendizaje: `Fortalecer en las y los estudiantes la comprensión crítica y práctica de ${temas[0]} para resolver situaciones de su vida cotidiana y convivencia armónica.`,
     bloques,
     criterios: {
       SER: [
-        'Demuestran respeto y responsabilidad durante las actividades grupales en aula.',
-        'Manifiestan actitud reflexiva y solidaria frente a las dificultades de sus compañeros.',
+        'Demuestra respeto y responsabilidad durante las actividades grupales en aula.',
+        'Manifiesta actitud reflexiva y solidaria frente a sus compañeros.',
       ],
       SABER: [
-        `Comprenden los fundamentos y conceptos esenciales relacionados con ${temas[0]}.`,
-        'Identifican relaciones y procedimientos adecuados en situaciones planteadas.',
+        `Identifica los fundamentos y conceptos esenciales relacionados con ${temas[0]}.`,
+        'Explica relaciones y procedimientos adecuados en situaciones planteadas.',
       ],
       HACER: [
-        `Elaboran producciones escritas y esquemas claros sobre ${temas[0]}.`,
-        'Aplican los conocimientos adquiridos en la resolución ordenada de ejercicios prácticos.',
+        `Elabora producciones escritas y esquemas claros sobre ${temas[0]}.`,
+        'Aplica los conocimientos adquiridos en la resolución ordenada de ejercicios prácticos.',
       ],
     },
     adaptaciones_generales: adaptaciones_generales
       ? 'Apoyo visual en pizarra, consignas breves y verificación continua de comprensión.'
       : null,
     adaptaciones_significativas: adaptaciones_significativas
-      ? [
-          {
+      ? Array.isArray(estudiantes_adaptaciones) && estudiantes_adaptaciones.length > 0
+        ? estudiantes_adaptaciones.map((e) => ({
             contenido: temas[0],
-            necesidad: 'Ritmo de aprendizaje pausado y apoyo en lectura comprensiva.',
-            adaptacion: 'Uso de fichas con pasos guiados y tiempo adicional en actividades prácticas.',
-            criterio: 'Reconoce ideas principales con apoyo de material gráfico.',
-          },
-        ]
+            necesidad: `${e.estudiante}\n${e.dificultad}`,
+            adaptacion: `${e.nivel || 'Nivel 1 Básico'}:\nPresentación de temas sintetizados y o resumidos, conceptos claros y apoyo guiado.`,
+            criterio: `${(e.nivel || 'Nivel 1').split(' ').slice(0, 2).join(' ')}: Participa con apoyo del docente y demuestra comprensión básica de ${temas[0]}.`,
+          }))
+        : [
+            {
+              contenido: temas[0],
+              necesidad: 'Estudiante 1\nRitmo de aprendizaje pausado y apoyo en lectura comprensiva.',
+              adaptacion: 'Nivel 1 Básico:\nPresentación de temas sintetizados, fichas guiadas y tiempo adicional.',
+              criterio: 'Nivel 1: Reconoce ideas principales con apoyo del docente y material gráfico.',
+            },
+          ]
       : null,
   };
 }
@@ -119,6 +129,7 @@ function buildStubContenido({
 const PDC_RESPONSE_SCHEMA = {
   type: SchemaType.OBJECT,
   properties: {
+    objetivo_holistico_nivel: { type: SchemaType.STRING },
     objetivo_aprendizaje: { type: SchemaType.STRING },
     bloques: {
       type: SchemaType.ARRAY,
@@ -240,6 +251,11 @@ function normalizarContenido(raw, { semanas, adaptaciones_generales, adaptacione
   }
 
   return {
+    objetivo_holistico_nivel: String(
+      raw?.objetivo_holistico_nivel || OBJETIVO_HOLISTICO_NIVEL_DEFAULT
+    )
+      .trim()
+      .slice(0, 2000),
     objetivo_aprendizaje: String(raw?.objetivo_aprendizaje || '').trim().slice(0, 2000),
     bloques,
     criterios,
@@ -310,7 +326,7 @@ export async function generarPDC(input) {
       const prompt =
         attempt === 0
           ? promptBase
-          : `${promptBase}\n\nCORRECCIÓN IMPORTANTE: Asegúrate de devolver exactamente ${input.semanas} bloques y de redactar TODOS los criterios (SER, SABER, HACER) en tercera persona del plural (ej. Demuestran, Comprenden, Elaboran), nunca en primera persona (-amos/-emos/-imos).`;
+          : `${promptBase}\n\nCORRECCIÓN IMPORTANTE: Asegúrate de devolver exactamente ${input.semanas} bloques y de redactar TODOS los criterios (SER, SABER, HACER) en tercera persona del singular (ej. Demuestra, Identifica, Aplica), nunca en primera persona (-amos/-emos/-imos).`;
 
       const res = await callGeminiJson(prompt, PDC_RESPONSE_SCHEMA);
       totalIn += res.tokens_entrada || 0;
@@ -390,7 +406,7 @@ export async function regenerarPDC(pdc, alcance, indiceSemana, restriccion) {
       const prompt =
         attempt === 0
           ? promptBase
-          : `${promptBase}\n\nCORRECCIÓN: Respeta estrictamente el esquema JSON y usa tercera persona del plural en criterios.`;
+          : `${promptBase}\n\nCORRECCIÓN: Respeta estrictamente el esquema JSON y usa tercera persona del singular en criterios.`;
 
       const res = await callGeminiJson(prompt);
       totalIn += res.tokens_entrada || 0;

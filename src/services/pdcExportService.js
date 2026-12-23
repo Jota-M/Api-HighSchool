@@ -40,16 +40,25 @@ function getHeaderImageBuffer() {
 export function renderPDCDocumento(pdc) {
   const c = pdc.contenido;
   const anio = String(pdc.periodo_nombre || '').match(/\d{4}/)?.[0] || pdc.periodo_nombre || '';
+  const trimestres = { 1: 'Primero', 2: 'Segundo', 3: 'Tercero' };
+  const trimestreTexto = trimestres[Number(pdc.trimestre)] || `Trimestre ${pdc.trimestre || ''}`;
+  const nivelUpper = (pdc.nivel_nombre || pdc.nivel || 'SECUNDARIA').toUpperCase();
+  const subtituloNivel = nivelUpper.includes('INICIAL')
+    ? 'PLAN DE DESARROLLO CURRICULAR DE NIVEL INICIAL'
+    : 'PLAN DE DESARROLLO CURRICULAR DE NIVEL PRIMARIO – SECUNDARIA';
+
   return {
-    titulo: `PLAN DE DESARROLLO CURRICULAR N.º ${pdc.numero}`,
+    subtituloNivel,
+    titulo: `PLAN DE DESARROLLO CURRICULAR Nº ${pdc.numero}`,
     referenciales: {
       distrito: DISTRITO.toUpperCase(),
       unidadEducativa: UNIDAD_EDUCATIVA.toUpperCase(),
-      nivelGestion: `${(pdc.nivel_nombre || pdc.nivel || 'SECUNDARIA').toUpperCase()} - ${anio}`.trim(),
+      nivelGestion: `${nivelUpper} - ${anio}`.trim(),
       anioEscolaridad: (pdc.grado_nombre || '').toUpperCase(),
       maestro: `${pdc.docente_nombres} ${pdc.docente_apellidos}`.trim().toUpperCase(),
       area: (pdc.materia_nombre || '').toUpperCase(),
-      periodoFechas: `Del: ${pdc.fecha_inicio} Al: ${pdc.fecha_fin} (PDC Nº ${pdc.numero})`,
+      periodoFechas: `Del: ${pdc.fecha_inicio} al ${pdc.fecha_fin}`,
+      trimestre: trimestreTexto,
     },
     contenido: c,
   };
@@ -80,12 +89,12 @@ export function exportarPdcPdf(pdc) {
 
       const drawHeaderBanner = () => {
         if (headerBuf) {
-          const bannerH = 68;
+          const bannerH = 64;
           doc.image(headerBuf, startX, doc.page.margins.top, {
             width: pageWidth,
             height: bannerH,
           });
-          doc.y = doc.page.margins.top + bannerH + 8;
+          doc.y = doc.page.margins.top + bannerH + 4;
         } else {
           doc
             .font('Helvetica-Bold')
@@ -93,13 +102,25 @@ export function exportarPdcPdf(pdc) {
             .text(`${docData.referenciales.unidadEducativa} · DISTRITO ${docData.referenciales.distrito}`, {
               align: 'center',
             });
-          doc.moveDown(0.5);
+          doc.moveDown(0.3);
         }
+        doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(8.5).text(docData.subtituloNivel, startX, doc.y, {
+          width: pageWidth,
+          align: 'center',
+        });
+        doc.font('Helvetica-Bold').fontSize(9).text(docData.titulo, startX, doc.y + 1, {
+          width: pageWidth,
+          align: 'center',
+        });
+        doc.y += 6;
       };
 
       drawHeaderBanner();
 
-      // Tabla 1: Datos referenciales (mismas proporciones que el modelo Word)
+      // Sección 1: Datos referenciales (6 filas igual al modelo2)
+      doc.font('Helvetica-Bold').fontSize(8.5).text('1. DATOS REFERENCIALES', startX);
+      doc.moveDown(0.2);
+
       const colW1 = [
         pageWidth * (2320 / 11078),
         pageWidth * (3043 / 11078),
@@ -108,43 +129,57 @@ export function exportarPdcPdf(pdc) {
       ];
 
       const drawRefRow4 = (c0, c1, c2, c3) => {
-        const h = 18;
+        const h = 17;
         const y = doc.y;
         const vals = [c0, c1, c2, c3];
         let x = startX;
         for (let i = 0; i < 4; i++) {
-          if (i % 2 === 0) {
-            doc.rect(x, y, colW1[i], h).fillAndStroke('#F3F4F6', '#cbd5e1');
-            doc.fillColor('#0f172a');
-          } else {
-            doc.rect(x, y, colW1[i], h).stroke('#cbd5e1');
-          }
+          doc.rect(x, y, colW1[i], h).stroke('#94a3b8');
           doc
+            .fillColor('#0f172a')
             .font(i % 2 === 0 ? 'Helvetica-Bold' : 'Helvetica')
-            .fontSize(8.2)
-            .text(vals[i], x + 4, y + 5, { width: colW1[i] - 8, ellipsis: true });
+            .fontSize(8)
+            .text(vals[i], x + 4, y + 4.5, { width: colW1[i] - 8, ellipsis: true });
           x += colW1[i];
         }
         doc.y = y + h;
       };
 
-      drawRefRow4('Distrito', docData.referenciales.distrito, 'Unidad Educativa', docData.referenciales.unidadEducativa);
-      drawRefRow4('Nivel / Gestión', docData.referenciales.nivelGestion, 'Año de Escolaridad', docData.referenciales.anioEscolaridad);
-      drawRefRow4('Maestra/o', docData.referenciales.maestro, 'Área / Campo', docData.referenciales.area);
+      const drawRefRow2 = (label, value) => {
+        const h = 17;
+        const y = doc.y;
+        const spanW = colW1[1] + colW1[2] + colW1[3];
+        doc.rect(startX, y, colW1[0], h).stroke('#94a3b8');
+        doc.rect(startX + colW1[0], y, spanW, h).stroke('#94a3b8');
+        doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(8).text(label, startX + 4, y + 4.5, {
+          width: colW1[0] - 8,
+        });
+        doc.font('Helvetica').fontSize(8).text(value, startX + colW1[0] + 4, y + 4.5, {
+          width: spanW - 8,
+          ellipsis: true,
+        });
+        doc.y = y + h;
+      };
 
-      // Fila 4: Periodo / Fechas (3 columnas derechas combinadas)
-      const y4 = doc.y;
-      const h4 = 18;
-      doc.rect(startX, y4, colW1[0], h4).fillAndStroke('#F3F4F6', '#cbd5e1');
-      doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(8.2).text('Periodo / Fechas', startX + 4, y4 + 5, {
-        width: colW1[0] - 8,
-      });
-      const spanW = colW1[1] + colW1[2] + colW1[3];
-      doc.rect(startX + colW1[0], y4, spanW, h4).stroke('#cbd5e1');
-      doc.font('Helvetica').fontSize(8.2).text(docData.referenciales.periodoFechas, startX + colW1[0] + 4, y4 + 5, {
-        width: spanW - 8,
-      });
-      doc.y = y4 + h4 + 8;
+      drawRefRow4('Distrito', docData.referenciales.distrito, 'Unidad Educativa', docData.referenciales.unidadEducativa);
+      drawRefRow4('Nivel', docData.referenciales.nivelGestion, 'Año de Escolaridad', docData.referenciales.anioEscolaridad);
+      drawRefRow2('Maestro', docData.referenciales.maestro);
+      drawRefRow2('Área', docData.referenciales.area);
+      drawRefRow2('Fechas', docData.referenciales.periodoFechas);
+      drawRefRow2('Trimestre', docData.referenciales.trimestre);
+      doc.y += 8;
+
+      // Sección 2: Desarrollo y Objetivo holístico de nivel
+      doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(8.5).text('2. DESARROLLO', startX);
+      doc.moveDown(0.2);
+      if (docData.contenido.objetivo_holistico_nivel) {
+        doc.font('Helvetica-Bold').fontSize(8.2).text('Objetivo holístico de nivel', startX);
+        doc.font('Helvetica').fontSize(7.8).text(docData.contenido.objetivo_holistico_nivel, startX, doc.y + 1, {
+          width: pageWidth,
+          align: 'justify',
+        });
+        doc.moveDown(0.45);
+      }
 
       // Tabla 2: 6 columnas (mismas proporciones que el modelo Word: 1330, 1108, 4653, 1329, 886, 1772)
       const sum6 = 1330 + 1108 + 4653 + 1329 + 886 + 1772;
@@ -343,20 +378,39 @@ export function exportarPdcPdf(pdc) {
       }
 
       closeMergedPageBorders(pageMergeTopY, doc.y);
-      doc.moveDown(0.5);
 
-      // Adaptaciones
+      // Fila final dentro de la tabla: Adaptaciones curriculares generales (Col 0 vacía, Col 1..4 combinadas, Col 5 vacía)
       if (docData.contenido.adaptaciones_generales) {
-        if (doc.y + 45 > bottomLimit) {
+        const adaptTitulo =
+          'Adaptaciones curriculares: (Estudiantes con: dificultades en el aprendizaje, o ritmos de aprendizaje distinto y otros)';
+        const adaptSpanW = colWidths[1] + colWidths[2] + colWidths[3] + colWidths[4];
+        doc.font('Helvetica-Bold').fontSize(7.4);
+        const hAdaptTit = doc.heightOfString(adaptTitulo, { width: adaptSpanW - 6 });
+        doc.font('Helvetica').fontSize(7.3);
+        const hAdaptBody = doc.heightOfString(docData.contenido.adaptaciones_generales, { width: adaptSpanW - 6 });
+        const adaptRowH = hAdaptTit + hAdaptBody + 12;
+
+        if (doc.y + adaptRowH > bottomLimit) {
           doc.addPage();
           drawHeaderBanner();
+          drawTableHeader();
         }
-        doc.moveDown(0.4);
-        doc.font('Helvetica-Bold').fontSize(8.2).text('Adaptaciones curriculares generales:', startX);
-        doc.font('Helvetica').fontSize(8).text(docData.contenido.adaptaciones_generales, startX, doc.y, {
-          width: pageWidth,
+
+        const ay = doc.y;
+        doc.rect(colX[0], ay, colWidths[0], adaptRowH).stroke('#cbd5e1');
+        doc.rect(colX[1], ay, adaptSpanW, adaptRowH).stroke('#cbd5e1');
+        doc.rect(colX[5], ay, colWidths[5], adaptRowH).stroke('#cbd5e1');
+
+        doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(7.4).text(adaptTitulo, colX[1] + 3, ay + 4, {
+          width: adaptSpanW - 6,
         });
+        doc.font('Helvetica').fontSize(7.3).text(docData.contenido.adaptaciones_generales, colX[1] + 3, doc.y + 2, {
+          width: adaptSpanW - 6,
+        });
+        doc.y = ay + adaptRowH;
       }
+
+      doc.moveDown(0.5);
 
       if (docData.contenido.adaptaciones_significativas?.length) {
         if (doc.y + 55 > bottomLimit) {
@@ -455,39 +509,49 @@ export async function exportarPdcDocx(pdc) {
 
   const labelShading = { fill: 'F3F4F6' };
 
-  // Tabla 1: Datos referenciales (anchos exactos: 2320, 3043, 2755, 2960)
+  // Tabla 1: Datos referenciales (6 filas igual a pdc modelo2.docx)
   const tablaRef = new Table({
     width: { size: 11078, type: WidthType.DXA },
     columnWidths: [2320, 3043, 2755, 2960],
     rows: [
       new TableRow({
         children: [
-          makeCell(pText('Distrito', { bold: true, size: 18 }), { shading: labelShading }),
+          makeCell(pText('Distrito', { bold: true, size: 18 })),
           makeCell(pText(docData.referenciales.distrito)),
-          makeCell(pText('Unidad Educativa', { bold: true, size: 18 }), { shading: labelShading }),
+          makeCell(pText('Unidad Educativa', { bold: true, size: 18 })),
           makeCell(pText(docData.referenciales.unidadEducativa)),
         ],
       }),
       new TableRow({
         children: [
-          makeCell(pText('Nivel / Gestión', { bold: true, size: 18 }), { shading: labelShading }),
+          makeCell(pText('Nivel', { bold: true, size: 18 })),
           makeCell(pText(docData.referenciales.nivelGestion)),
-          makeCell(pText('Año de Escolaridad', { bold: true, size: 18 }), { shading: labelShading }),
+          makeCell(pText('Año de Escolaridad', { bold: true, size: 18 })),
           makeCell(pText(docData.referenciales.anioEscolaridad)),
         ],
       }),
       new TableRow({
         children: [
-          makeCell(pText('Maestra/o', { bold: true, size: 18 }), { shading: labelShading }),
-          makeCell(pText(docData.referenciales.maestro)),
-          makeCell(pText('Área / Campo', { bold: true, size: 18 }), { shading: labelShading }),
-          makeCell(pText(docData.referenciales.area)),
+          makeCell(pText('Maestro', { bold: true, size: 18 })),
+          makeCell(pText(docData.referenciales.maestro), { columnSpan: 3 }),
         ],
       }),
       new TableRow({
         children: [
-          makeCell(pText('Periodo / Fechas', { bold: true, size: 18 }), { shading: labelShading }),
+          makeCell(pText('Área', { bold: true, size: 18 })),
+          makeCell(pText(docData.referenciales.area), { columnSpan: 3 }),
+        ],
+      }),
+      new TableRow({
+        children: [
+          makeCell(pText('Fechas', { bold: true, size: 18 })),
           makeCell(pText(docData.referenciales.periodoFechas), { columnSpan: 3 }),
+        ],
+      }),
+      new TableRow({
+        children: [
+          makeCell(pText('Trimestre', { bold: true, size: 18 })),
+          makeCell(pText(docData.referenciales.trimestre), { columnSpan: 3 }),
         ],
       }),
     ],
@@ -560,35 +624,79 @@ export async function exportarPdcDocx(pdc) {
     });
   });
 
+  const adaptacionesRow = docData.contenido.adaptaciones_generales
+    ? [
+        new TableRow({
+          children: [
+            makeCell([pText('')]),
+            makeCell(
+              [
+                pText(
+                  'Adaptaciones curriculares: (Estudiantes con: dificultades en el aprendizaje, o ritmos de aprendizaje distinto y otros)',
+                  { bold: true, size: 17 }
+                ),
+                pText(docData.contenido.adaptaciones_generales, { size: 17 }),
+              ],
+              { columnSpan: 4 }
+            ),
+            makeCell([pText('')]),
+          ],
+        }),
+      ]
+    : [];
+
   const tablaDesarrollo = new Table({
     width: { size: 11078, type: WidthType.DXA },
     columnWidths: [1330, 1108, 4653, 1329, 886, 1772],
-    rows: [headerDesarrollo, ...bloquesRows],
+    rows: [headerDesarrollo, ...bloquesRows, ...adaptacionesRow],
   });
 
   const children = [
+    pText('1. DATOS REFERENCIALES', { bold: true, size: 19 }),
     tablaRef,
-    new Paragraph({ text: '', spacing: { before: 80, after: 80 } }),
+    new Paragraph({ text: '', spacing: { before: 80, after: 40 } }),
+    pText('2. DESARROLLO', { bold: true, size: 19 }),
+    ...(docData.contenido.objetivo_holistico_nivel
+      ? [
+          pText('Objetivo holístico de nivel', { bold: true, size: 18 }),
+          pText(docData.contenido.objetivo_holistico_nivel, { size: 17 }),
+          new Paragraph({ text: '', spacing: { before: 40, after: 40 } }),
+        ]
+      : []),
     tablaDesarrollo,
   ];
 
-  if (docData.contenido.adaptaciones_generales) {
-    children.push(
-      new Paragraph({ text: '' }),
-      pText('Adaptaciones curriculares generales:', { bold: true, size: 18 }),
-      pText(docData.contenido.adaptaciones_generales)
-    );
-  }
-
   if (docData.contenido.adaptaciones_significativas?.length) {
+    const tablaAdaptSig = new Table({
+      width: { size: 11078, type: WidthType.DXA },
+      columnWidths: [2000, 2600, 3678, 2800],
+      rows: [
+        new TableRow({
+          tableHeader: true,
+          children: [
+            'Contenidos',
+            'Discapacidad/TDH/TEA y otros',
+            'Adaptaciones',
+            'Criterio de evaluación',
+          ].map((h) => makeCell(pText(h, { bold: true, size: 18 }), { shading: labelShading })),
+        }),
+        ...docData.contenido.adaptaciones_significativas.map(
+          (row) =>
+            new TableRow({
+              children: [
+                makeCell(pText(row.contenido)),
+                makeCell(pText(row.necesidad)),
+                makeCell(pText(row.adaptacion)),
+                makeCell(pText(row.criterio)),
+              ],
+            })
+        ),
+      ],
+    });
     children.push(
       new Paragraph({ text: '' }),
-      pText('Adaptaciones curriculares significativas:', { bold: true, size: 18 }),
-      ...docData.contenido.adaptaciones_significativas.map((row) =>
-        pText(
-          `• ${row.contenido} — Necesidad: ${row.necesidad} — Adaptación: ${row.adaptacion} — Criterio: ${row.criterio}`
-        )
-      )
+      pText('ADAPTACIONES CURRICULARES SIGNIFICATIVAS', { bold: true, size: 18 }),
+      tablaAdaptSig
     );
   }
 
@@ -633,34 +741,50 @@ export async function exportarPdcDocx(pdc) {
     })
   );
 
-  const headerChildren = headerBuf
-    ? [
-        new Paragraph({
-          alignment: AlignmentType.CENTER,
-          children: [
-            new ImageRun({
-              data: headerBuf,
-              type: 'png',
-              transformation: {
-                width: 680,
-                height: 110,
-              },
-            }),
-          ],
-        }),
-      ]
-    : [
-        new Paragraph({
-          alignment: AlignmentType.CENTER,
-          children: [
-            new TextRun({
-              text: `${docData.referenciales.unidadEducativa} · DISTRITO ${docData.referenciales.distrito}`,
-              bold: true,
-              size: 18,
-            }),
-          ],
-        }),
-      ];
+  const headerTitleParagraphs = [
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 40, after: 20 },
+      children: [new TextRun({ text: docData.subtituloNivel, bold: true, size: 19 })],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 0, after: 60 },
+      children: [new TextRun({ text: docData.titulo, bold: true, size: 20 })],
+    }),
+  ];
+
+  const headerChildren = [
+    ...(headerBuf
+      ? [
+          new Paragraph({
+            alignment: AlignmentType.CENTER,
+            children: [
+              new ImageRun({
+                data: headerBuf,
+                type: 'png',
+                transformation: {
+                  width: 680,
+                  height: 92,
+                },
+              }),
+            ],
+          }),
+        ]
+      : [
+          new Paragraph({
+            alignment: AlignmentType.CENTER,
+            children: [
+              new TextRun({
+                text: `${docData.referenciales.unidadEducativa} · DISTRITO ${docData.referenciales.distrito}`,
+                bold: true,
+                size: 18,
+              }),
+            ],
+          }),
+        ]),
+    ...headerTitleParagraphs,
+  ];
 
   const doc = new Document({
     sections: [
@@ -668,7 +792,7 @@ export async function exportarPdcDocx(pdc) {
         properties: {
           page: {
             size: { width: 12240, height: 15840 }, // Carta (Letter)
-            margin: { top: 576, right: 576, bottom: 576, left: 576, header: 360, footer: 360 },
+            margin: { top: 1850, right: 576, bottom: 576, left: 576, header: 280, footer: 360 },
           },
         },
         headers: {
