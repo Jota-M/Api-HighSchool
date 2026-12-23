@@ -142,6 +142,28 @@ router.patch(
 );
 
 /**
+ * GET /seguimiento/matricula/:matricula_id/padres-whatsapp
+ * Obtiene los padres/tutores del estudiante con estado de WhatsApp válido
+ */
+router.get(
+  '/matricula/:matricula_id/padres-whatsapp',
+  authorize('observacion_pedagogica.leer', 'observacion_pedagogica.crear', 'observacion_pedagogica.publicar'),
+  ObservacionPedagogicaController.obtenerPadresWhatsApp
+);
+
+/**
+ * POST /seguimiento/observaciones/:id/notificar-whatsapp
+ * Envía una observación pedagógica por WhatsApp a los padres/tutores seleccionados
+ * Body: { padre_ids?: number[], mensaje_adicional?: string, publicar_para_padre?: boolean }
+ */
+router.post(
+  '/observaciones/:id/notificar-whatsapp',
+  authorize('observacion_pedagogica.publicar', 'observacion_pedagogica.crear'),
+  logActivity('notificar_whatsapp', 'observacion_pedagogica'),
+  ObservacionPedagogicaController.notificarWhatsApp
+);
+
+/**
  * DELETE /api/seguimiento/observaciones/:id
  * Soft delete de una observación (activo = false, deleted_at = now)
  */

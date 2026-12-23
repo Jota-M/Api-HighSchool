@@ -204,8 +204,22 @@ class NotificacionesAcademicas {
       const datos = await this._getDatosObservacion(observacion_id, matricula_id);
       if (!datos) return;
 
-      const mapaUrgencia = { critico: 'urgente', moderado: 'importante', informativo: 'informativo' };
-      const mapaPrioridad = { critico: 'urgente', moderado: 'alta', informativo: 'normal' };
+      const mapaUrgencia = {
+        urgente: 'urgente',
+        requiere_atencion: 'importante',
+        informativo: 'informativo',
+        // Compatibilidad legacy
+        critico: 'urgente',
+        moderado: 'importante',
+      };
+      const mapaPrioridad = {
+        urgente: 'urgente',
+        requiere_atencion: 'alta',
+        informativo: 'normal',
+        // Compatibilidad legacy
+        critico: 'urgente',
+        moderado: 'alta',
+      };
       const nivel = mapaUrgencia[datos.nivel_relevancia] || 'informativo';
       const canales = CANALES_POR_NIVEL[nivel];
       const prioridad = mapaPrioridad[datos.nivel_relevancia] || 'normal';
@@ -461,7 +475,7 @@ class NotificacionesAcademicas {
       SELECT
         pf.id,
         pf.usuario_id,
-        pf.celular,
+        COALESCE(NULLIF(TRIM(pf.celular), ''), NULLIF(TRIM(pf.telefono), '')) AS celular,
         u.email,
         (pf.nombres || ' ' || pf.apellido_paterno) AS nombre_completo
       FROM estudiante_tutor et
@@ -757,7 +771,14 @@ class NotificacionesAcademicas {
   }
 
   _tplObservacionPadre(d) {
-    const nivelIcono = { critico: '🚨', moderado: '⚠️', informativo: 'ℹ️' };
+    const nivelIcono = {
+      urgente: '🚨',
+      requiere_atencion: '⚠️',
+      informativo: 'ℹ️',
+      // Compatibilidad legacy
+      critico: '🚨',
+      moderado: '⚠️',
+    };
     const icono = nivelIcono[d.nivel_relevancia] || 'ℹ️';
     const fechaFormateada = this._formatearFechaSegura(d.fecha_ocurrencia);
     return [

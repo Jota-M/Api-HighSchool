@@ -187,12 +187,19 @@ class ObservacionPedagogica {
         co.nombre        AS categoria_nombre,
         co.color         AS categoria_color,
         co.icono         AS categoria_icono,
+        m.estudiante_id  AS estudiante_id,
+        m.paralelo_id    AS paralelo_id,
         e.nombres        AS estudiante_nombres,
         e.apellidos      AS estudiante_apellidos,
         e.codigo         AS estudiante_codigo,
         e.foto_url       AS estudiante_foto,
+        g.nombre         AS grado_nombre,
+        p.nombre         AS paralelo_nombre,
+        t.nombre         AS turno_nombre,
         d.nombres        AS docente_nombres,
         d.apellido_paterno AS docente_apellido,
+        d.apellido_materno AS docente_apellido_materno,
+        TRIM(CONCAT_WS(' ', d.nombres, d.apellido_paterno, d.apellido_materno)) AS docente_nombre_completo,
         mat.nombre       AS materia_nombre,
         pa.nombre        AS periodo_nombre,
         u.username       AS publicado_por_username,
@@ -201,6 +208,9 @@ class ObservacionPedagogica {
       INNER JOIN categoria_observacion co  ON op.categoria_observacion_id = co.id
       INNER JOIN matricula m              ON op.matricula_id = m.id
       INNER JOIN estudiante e             ON m.estudiante_id = e.id
+      INNER JOIN paralelo p               ON m.paralelo_id = p.id
+      INNER JOIN grado g                  ON p.grado_id = g.id
+      INNER JOIN turno t                  ON p.turno_id = t.id
       INNER JOIN docente d                ON op.docente_id = d.id
       INNER JOIN periodo_academico pa     ON op.periodo_academico_id = pa.id
       LEFT JOIN  asignacion_docente ad    ON op.asignacion_docente_id = ad.id
@@ -325,6 +335,78 @@ class ObservacionPedagogica {
       periodo_academico_id || null
     ]);
     return result.rows;
+  }
+
+  // Registrar evento de notificación por WhatsApp en historial de auditoría
+  static async registrarHistorialWhatsApp({ observacion_id, usuario_id, estado, comentario }) {
+    const query = `
+      INSERT INTO observacion_pedagogica_historial (
+        observacion_pedagogica_id,
+        campo_modificado,
+        valor_anterior,
+        valor_nuevo,
+        usuario_id,
+        comentario
+      )
+      VALUES ($1, 'notificacion_whatsapp', NULL, $2, $3, $4)
+      RETURNING *
+    `;
+    const result = await pool.query(query, [
+      observacion_id,
+      estado,
+      usuario_id || null,
+      comentario || null
+    ]);
+    return result.rows[0];
+  }
+
+  // Obtener conteo y fecha del último envío de WhatsApp por lista de observaciones
+  static async getResumenWhatsAppPorObservaciones(observacionIds = []) {
+    const ids = (observacionIds || [])
+      .map(id => parseInt(id, 10))
+      .filter(id => Number.isInteger(id) && id > 0);
+
+    if (ids.length === 0) return {};
+
+    const query = `
+      SELECT
+        observacion_pedagogica_id,
+        COUNT(*)::INTEGER AS total_envios_whatsapp,
+        MAX(created_at)   AS ultimo_envio_whatsapp
+      FROM observacion_pedagogica_historial
+      WHERE observacion_pedagogica_id = ANY($1::INTEGER[])
+        AND campo_modificado = 'notificacion_whatsapp'
+        AND valor_nuevo IN ('enviado', 'parcial')
+      GROUP BY observacion_pedagogica_id
+    `;
+    const result = await pool.query(query, [ids]);
+    const mapa = {};
+    for (const row of result.rows) {
+      mapa[row.observacion_pedagogica_id] = {
+        total_envios_whatsapp: Number(row.total_envios_whatsapp) || 0,
+        ultimo_envio_whatsapp: row.ultimo_envio_whatsapp || null
+      };
+    }
+    return mapa;
+  }
+
+  // Verificar si un docente tiene una asignación activa para la matrícula indicada
+  static async verificarAccesoDocenteMatricula(docente_id, matricula_id) {
+    const query = `
+      SELECT 1
+      FROM matricula m
+      INNER JOIN asignacion_docente ad
+        ON ad.paralelo_id = m.paralelo_id
+       AND ad.periodo_academico_id = m.periodo_academico_id
+      WHERE m.id = $1
+        AND ad.docente_id = $2
+        AND m.deleted_at IS NULL
+        AND ad.activo = true
+        AND ad.deleted_at IS NULL
+      LIMIT 1
+    `;
+    const result = await pool.query(query, [matricula_id, docente_id]);
+    return result.rows.length > 0;
   }
 }
 

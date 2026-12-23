@@ -4,6 +4,8 @@ import {
   AcuseReciboPadre,
   CategoriaObservacion
 } from '../models/SeguimientoPedagogico.js';
+import { pool } from '../db/pool.js';
+import whatsappService from '../utils/whatsappService.js';
 import ActividadLog from '../models/actividadLog.js';
 import RequestInfo  from '../utils/requestInfo.js';
 
@@ -11,6 +13,46 @@ import RequestInfo  from '../utils/requestInfo.js';
 // OBSERVACIONES PEDAGÓGICAS (DOCENTE)
 // =============================================
 class ObservacionPedagogicaController {
+
+  static async _verificarAccesoMatricula(req, matricula_id, observacion = null) {
+    const rolesAdmin = new Set([
+      'super_admin', 'admin', 'administrador',
+      'director', 'direccion', 'secretaria'
+    ]);
+    const esAdmin = req.user?.roles?.some(r =>
+      rolesAdmin.has(String(r.nombre || '').toLowerCase())
+    );
+    if (esAdmin) return { permitido: true };
+
+    const docenteResult = await pool.query(
+      `SELECT id FROM docente WHERE usuario_id = $1 AND activo = true AND deleted_at IS NULL`,
+      [req.user.id]
+    );
+    const docente = docenteResult.rows[0];
+    if (!docente) {
+      return {
+        permitido: false,
+        message: 'El usuario autenticado no tiene perfil de docente activo ni rol administrativo'
+      };
+    }
+
+    if (observacion && Number(observacion.docente_id) === Number(docente.id)) {
+      return { permitido: true, docente_id: docente.id };
+    }
+
+    const tieneAcceso = await ObservacionPedagogica.verificarAccesoDocenteMatricula(
+      docente.id,
+      parseInt(matricula_id, 10)
+    );
+    if (!tieneAcceso) {
+      return {
+        permitido: false,
+        message: 'No tienes acceso a este estudiante o no corresponde a tus cursos asignados'
+      };
+    }
+
+    return { permitido: true, docente_id: docente.id };
+  }
 
   // GET /api/seguimiento/observaciones
   static async listar(req, res) {
@@ -78,7 +120,8 @@ class ObservacionPedagogicaController {
       const {
         matricula_id, asignacion_docente_id, periodo_academico_id,
         categoria_observacion_id, nivel_relevancia, descripcion,
-        fecha_ocurrencia, plantilla_id, visible_para_padre
+        fecha_ocurrencia, plantilla_id, visible_para_padre,
+        notificar_whatsapp = false, padre_ids = null, mensaje_adicional_whatsapp = null
       } = req.body;
 
       // Validaciones básicas
@@ -90,8 +133,9 @@ class ObservacionPedagogicaController {
       }
 
       // Obtener docente_id desde el usuario autenticado
-      const docenteResult = await import('../db/pool.js').then(({ pool }) =>
-        pool.query(`SELECT id FROM docente WHERE usuario_id = $1 AND activo = true`, [req.user.id])
+      const docenteResult = await pool.query(
+        `SELECT id FROM docente WHERE usuario_id = $1 AND activo = true AND deleted_at IS NULL`,
+        [req.user.id]
       );
 
       if (!docenteResult.rows[0]) {
@@ -102,6 +146,7 @@ class ObservacionPedagogicaController {
       }
 
       const docente_id = docenteResult.rows[0].id;
+      const debePublicar = Boolean(visible_para_padre || notificar_whatsapp);
 
       const observacion = await ObservacionPedagogica.create({
         docente_id,
@@ -113,8 +158,8 @@ class ObservacionPedagogicaController {
         descripcion,
         fecha_ocurrencia:      fecha_ocurrencia || new Date().toISOString().split('T')[0],
         plantilla_id:          plantilla_id     || null,
-        visible_para_padre:    visible_para_padre ?? false,
-        publicado_por:         visible_para_padre ? req.user.id : null
+        visible_para_padre:    debePublicar,
+        publicado_por:         debePublicar ? req.user.id : null
       });
 
       const reqInfo = RequestInfo.extract(req);
@@ -131,10 +176,52 @@ class ObservacionPedagogicaController {
         mensaje:        `Observación creada: ${observacion.codigo_observacion}`
       });
 
+      let whatsapp = null;
+      let mensajeRespuesta = 'Observación registrada exitosamente';
+
+      if (notificar_whatsapp) {
+        try {
+          const obsEnriquecida = await ObservacionPedagogica.findById(observacion.id);
+          whatsapp = await whatsappService.notificarObservacionPedagogica({
+            observacion: obsEnriquecida || observacion,
+            padre_ids,
+            mensaje_adicional: mensaje_adicional_whatsapp
+          });
+
+          const estadoWa = whatsapp.enviados > 0
+            ? (whatsapp.fallidos > 0 ? 'parcial' : 'enviado')
+            : 'fallido';
+
+          await ObservacionPedagogica.registrarHistorialWhatsApp({
+            observacion_id: observacion.id,
+            usuario_id: req.user.id,
+            estado: estadoWa,
+            comentario: whatsapp.message
+          }).catch(err => console.warn('⚠️ Error al registrar historial WhatsApp:', err.message));
+
+          if (whatsapp.success) {
+            mensajeRespuesta = `Observación registrada y ${whatsapp.message.toLowerCase()}`;
+          } else {
+            mensajeRespuesta = `Observación registrada, pero no se pudo enviar por WhatsApp: ${whatsapp.message}`;
+          }
+        } catch (waErr) {
+          console.error('Error al notificar observación por WhatsApp:', waErr);
+          whatsapp = {
+            success: false,
+            total_destinatarios: 0,
+            enviados: 0,
+            fallidos: 0,
+            resultados: [],
+            message: waErr.message || 'Error al enviar notificación por WhatsApp'
+          };
+          mensajeRespuesta = 'Observación registrada, pero ocurrió un error al enviar por WhatsApp';
+        }
+      }
+
       res.status(201).json({
         success: true,
-        message: 'Observación registrada exitosamente',
-        data: { observacion }
+        message: mensajeRespuesta,
+        data: whatsapp ? { observacion, whatsapp } : { observacion }
       });
     } catch (error) {
       console.error('Error al crear observación:', error);
@@ -300,12 +387,26 @@ class ObservacionPedagogicaController {
         });
       }
 
-      const observaciones = await ObservacionPedagogica.getLineaTiempo({
+      const observacionesRaw = await ObservacionPedagogica.getLineaTiempo({
         matricula_id:         parseInt(matricula_id),
         periodo_academico_id: periodo_academico_id ? parseInt(periodo_academico_id) : null,
         categoria_id:         categoria_id         ? parseInt(categoria_id)         : null,
         nivel_relevancia:      nivel_relevancia     || null,
         solo_visibles_padre:  solo_visibles_padre === 'true'
+      });
+
+      const resumenWa = await ObservacionPedagogica.getResumenWhatsAppPorObservaciones(
+        observacionesRaw.map(o => o.observacion_id)
+      );
+
+      const observaciones = observacionesRaw.map(o => {
+        const info = resumenWa[o.observacion_id];
+        return {
+          ...o,
+          notificado_whatsapp: Boolean(info && info.total_envios_whatsapp > 0),
+          total_envios_whatsapp: info?.total_envios_whatsapp ?? 0,
+          ultimo_envio_whatsapp: info?.ultimo_envio_whatsapp ?? null
+        };
       });
 
       res.json({ success: true, data: { observaciones, total: observaciones.length } });
@@ -342,6 +443,144 @@ class ObservacionPedagogicaController {
       res.status(500).json({
         success: false,
         message: 'Error al obtener resumen: ' + error.message
+      });
+    }
+  }
+
+  // GET /seguimiento/matricula/:matricula_id/padres-whatsapp
+  static async obtenerPadresWhatsApp(req, res) {
+    try {
+      const matriculaId = parseInt(req.params.matricula_id, 10);
+      if (!Number.isInteger(matriculaId) || matriculaId <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'matricula_id inválido'
+        });
+      }
+
+      const acceso = await ObservacionPedagogicaController._verificarAccesoMatricula(req, matriculaId);
+      if (!acceso.permitido) {
+        return res.status(403).json({
+          success: false,
+          message: acceso.message
+        });
+      }
+
+      const padres = await whatsappService.obtenerPadresWhatsAppPorMatricula(matriculaId);
+      res.json({ success: true, data: { padres } });
+    } catch (error) {
+      console.error('Error al obtener padres para WhatsApp:', error);
+      res.status(500).json({
+        success: false,
+        message: 'Error al obtener tutores del estudiante: ' + error.message
+      });
+    }
+  }
+
+  // POST /seguimiento/observaciones/:id/notificar-whatsapp
+  static async notificarWhatsApp(req, res) {
+    try {
+      const obsId = parseInt(req.params.id, 10);
+      if (!Number.isInteger(obsId) || obsId <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'ID de observación inválido'
+        });
+      }
+
+      const { padre_ids = null, mensaje_adicional = null, publicar_para_padre = false } = req.body || {};
+
+      const observacion = await ObservacionPedagogica.findById(obsId);
+      if (!observacion || !observacion.activo) {
+        return res.status(404).json({
+          success: false,
+          message: 'Observación no encontrada'
+        });
+      }
+
+      const acceso = await ObservacionPedagogicaController._verificarAccesoMatricula(
+        req,
+        observacion.matricula_id,
+        observacion
+      );
+      if (!acceso.permitido) {
+        return res.status(403).json({
+          success: false,
+          message: acceso.message
+        });
+      }
+
+      if (publicar_para_padre === true && !observacion.visible_para_padre) {
+        await ObservacionPedagogica.cambiarVisibilidad(obsId, {
+          visible_para_padre: true,
+          publicado_por: req.user.id
+        });
+        observacion.visible_para_padre = true;
+      }
+
+      const resultado = await whatsappService.notificarObservacionPedagogica({
+        observacion,
+        padre_ids,
+        mensaje_adicional
+      });
+
+      const estadoWa = resultado.enviados > 0
+        ? (resultado.fallidos > 0 ? 'parcial' : 'enviado')
+        : 'fallido';
+
+      await ObservacionPedagogica.registrarHistorialWhatsApp({
+        observacion_id: obsId,
+        usuario_id: req.user.id,
+        estado: estadoWa,
+        comentario: resultado.message
+      }).catch(err => console.warn('⚠️ Error al registrar historial WhatsApp:', err.message));
+
+      const reqInfo = RequestInfo.extract(req);
+      await ActividadLog.create({
+        usuario_id:     req.user.id,
+        accion:         'notificar_whatsapp',
+        modulo:         'seguimiento_pedagogico',
+        tabla_afectada: 'observacion_pedagogica',
+        registro_id:    obsId,
+        datos_nuevos: {
+          codigo_observacion: observacion.codigo_observacion,
+          enviados: resultado.enviados,
+          fallidos: resultado.fallidos,
+          total_destinatarios: resultado.total_destinatarios,
+          visible_para_padre: observacion.visible_para_padre
+        },
+        ip_address: reqInfo.ip,
+        user_agent: reqInfo.userAgent,
+        resultado:  resultado.success ? 'exitoso' : 'fallido',
+        mensaje:    `WhatsApp ${observacion.codigo_observacion}: ${resultado.message}`
+      }).catch(err => console.warn('⚠️ Error al registrar ActividadLog:', err.message));
+
+      if (resultado.total_destinatarios === 0) {
+        return res.status(400).json({
+          success: false,
+          message: resultado.message,
+          data: { ...resultado, visible_para_padre: observacion.visible_para_padre }
+        });
+      }
+
+      if (resultado.enviados === 0) {
+        return res.status(502).json({
+          success: false,
+          message: resultado.message,
+          data: { ...resultado, visible_para_padre: observacion.visible_para_padre }
+        });
+      }
+
+      res.json({
+        success: true,
+        message: resultado.message,
+        data: { ...resultado, visible_para_padre: observacion.visible_para_padre }
+      });
+    } catch (error) {
+      console.error('Error al notificar observación por WhatsApp:', error);
+      res.status(500).json({
+        success: false,
+        message: 'Error al enviar notificación por WhatsApp: ' + error.message
       });
     }
   }

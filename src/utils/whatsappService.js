@@ -1220,6 +1220,252 @@ class WhatsAppService {
 
         return await this.enviarMensaje({ to: telefono, body });
     }
+
+    // ─── Consultar padres/tutores con info de WhatsApp por matrícula ─
+    async obtenerPadresWhatsAppPorMatricula(matricula_id) {
+        const query = `
+          SELECT
+            pf.id AS padre_id,
+            TRIM(CONCAT_WS(' ', pf.nombres, pf.apellido_paterno, pf.apellido_materno)) AS nombre_completo,
+            pf.parentesco,
+            COALESCE(NULLIF(TRIM(pf.celular), ''), NULLIF(TRIM(pf.telefono), '')) AS celular,
+            pf.celular AS celular_raw,
+            pf.telefono AS telefono_raw,
+            et.es_tutor_principal,
+            et.prioridad_contacto,
+            et.recibe_notificaciones
+          FROM matricula m
+          INNER JOIN estudiante_tutor et ON et.estudiante_id = m.estudiante_id
+          INNER JOIN padre_familia pf    ON pf.id = et.padre_familia_id
+          WHERE m.id = $1
+            AND m.deleted_at IS NULL
+            AND pf.deleted_at IS NULL
+          ORDER BY
+            et.recibe_notificaciones DESC,
+            et.es_tutor_principal DESC,
+            et.prioridad_contacto ASC,
+            pf.id ASC
+        `;
+        const { rows } = await pool.query(query, [matricula_id]);
+        return rows.map((row) => {
+            const numero_normalizado = this.normalizarNumero(row.celular);
+            return {
+                ...row,
+                numero_normalizado,
+                puede_notificar: Boolean(numero_normalizado),
+            };
+        });
+    }
+
+    // ─── Template de Observación Pedagógica ──────────────────────────
+    generarMensajeObservacionPedagogica({
+        estudiante_nombre,
+        grado_nombre,
+        paralelo_nombre,
+        turno_nombre,
+        materia_nombre,
+        categoria_nombre,
+        nivel_relevancia = 'informativo',
+        descripcion,
+        fecha_ocurrencia,
+        docente_nombre,
+        codigo_observacion,
+        visible_para_padre = false,
+        tutor_nombre = null,
+        mensaje_adicional = null,
+    }) {
+        const fechaFormateada = (() => {
+            if (!fecha_ocurrencia) return '—';
+            const str = String(fecha_ocurrencia).trim();
+            const datePart = str.split('T')[0];
+            if (/^\d{4}-\d{2}-\d{2}$/.test(datePart)) {
+                const [y, m, dNum] = datePart.split('-').map(Number);
+                return new Date(y, m - 1, dNum, 12, 0, 0).toLocaleDateString('es-BO', {
+                    weekday: 'long',
+                    year: 'numeric',
+                    month: 'long',
+                    day: 'numeric',
+                });
+            }
+            const d = new Date(str);
+            return isNaN(d.getTime())
+                ? '—'
+                : d.toLocaleDateString('es-BO', {
+                    weekday: 'long',
+                    year: 'numeric',
+                    month: 'long',
+                    day: 'numeric',
+                });
+        })();
+
+        const niveles = {
+            urgente: {
+                emoji: '🚨',
+                titulo: 'Observación Pedagógica — URGENTE',
+                etiqueta: 'Urgente',
+            },
+            requiere_atencion: {
+                emoji: '⚠️',
+                titulo: 'Observación Pedagógica — Requiere Atención',
+                etiqueta: 'Requiere atención',
+            },
+            informativo: {
+                emoji: '📋',
+                titulo: 'Observación Pedagógica',
+                etiqueta: 'Informativo',
+            },
+        };
+        const nivelInfo = niveles[nivel_relevancia] || niveles.informativo;
+        const saludo = this._obtenerSaludoAleatorio(tutor_nombre);
+        const avisoAntiReporte = this._obtenerDespedidaAntiReporte();
+
+        const cursoPartes = [grado_nombre, paralelo_nombre ? `"${paralelo_nombre}"` : null]
+            .filter(Boolean)
+            .join(' ');
+        const cursoTexto = cursoPartes
+            ? `${cursoPartes}${turno_nombre ? ` — Turno ${turno_nombre}` : ''}`
+            : null;
+
+        const lineas = [
+            `${nivelInfo.emoji} *${nivelInfo.titulo}*`,
+            `🏫 *Unidad Educativa Particular La Voz de Cristo*`,
+            ``,
+            saludo,
+            `Le compartimos una observación registrada en el seguimiento pedagógico de su hijo/a:`,
+            ``,
+            `👤 *Estudiante:* ${estudiante_nombre || '—'}`,
+            cursoTexto ? `📚 *Curso:* ${cursoTexto}` : null,
+            materia_nombre ? `📖 *Materia:* ${materia_nombre}` : null,
+            categoria_nombre ? `🏷️ *Categoría:* ${categoria_nombre}` : null,
+            `⚡ *Nivel:* *${nivelInfo.etiqueta}*`,
+            `📅 *Fecha:* ${fechaFormateada}`,
+            codigo_observacion ? `🔖 *Código:* ${codigo_observacion}` : null,
+            ``,
+            `📝 *Observación:*`,
+            `${String(descripcion || '').trim()}`,
+        ];
+
+        const notaExtra = mensaje_adicional ? String(mensaje_adicional).trim() : '';
+        if (notaExtra) {
+            lineas.push(``, `💬 *Nota del docente:*`, notaExtra);
+        }
+
+        if (docente_nombre) {
+            lineas.push(``, `👨‍🏫 *Docente:* ${docente_nombre}`);
+        }
+
+        if (nivel_relevancia === 'urgente' || nivel_relevancia === 'requiere_atencion') {
+            lineas.push(
+                ``,
+                `📌 *Seguimiento:* Agradecemos su atención y le solicitamos coordinar con el docente si requiere mayor detalle o una reunión.`
+            );
+        }
+
+        if (visible_para_padre) {
+            lineas.push(
+                ``,
+                `🌐 _También puede revisar esta observación y confirmar lectura en el Portal de Padres._`
+            );
+        }
+
+        lineas.push(
+            ``,
+            avisoAntiReporte,
+            `📞 _Secretaría: +591 69624189_`,
+            `_Comunicado institucional de seguimiento pedagógico._`
+        );
+
+        return lineas.filter((l) => l !== null).join('\n');
+    }
+
+    // ─── Enviar Observación Pedagógica por WhatsApp a los tutores ────
+    async notificarObservacionPedagogica({ observacion, padre_ids = null, mensaje_adicional = null }) {
+        const todosLosPadres = await this.obtenerPadresWhatsAppPorMatricula(observacion.matricula_id);
+
+        let destinatarios;
+        if (Array.isArray(padre_ids) && padre_ids.length > 0) {
+            const idsSet = new Set(padre_ids.map((id) => Number(id)));
+            destinatarios = todosLosPadres.filter(
+                (p) => idsSet.has(Number(p.padre_id)) && p.puede_notificar
+            );
+        } else {
+            destinatarios = todosLosPadres.filter(
+                (p) => p.recibe_notificaciones === true && p.puede_notificar
+            );
+        }
+
+        if (destinatarios.length === 0) {
+            return {
+                success: false,
+                total_destinatarios: 0,
+                enviados: 0,
+                fallidos: 0,
+                resultados: [],
+                message: 'No se encontró ningún padre/tutor con número de WhatsApp válido para este estudiante.',
+            };
+        }
+
+        const estudiante_nombre = `${observacion.estudiante_nombres || ''} ${observacion.estudiante_apellidos || ''}`.trim();
+        const docente_nombre = (
+            observacion.docente_nombre_completo ||
+            `${observacion.docente_nombres || ''} ${observacion.docente_apellido || ''}`.trim()
+        ).trim();
+
+        const resultados = [];
+        let enviados = 0;
+        let fallidos = 0;
+
+        for (const padre of destinatarios) {
+            const body = this.generarMensajeObservacionPedagogica({
+                estudiante_nombre,
+                grado_nombre: observacion.grado_nombre,
+                paralelo_nombre: observacion.paralelo_nombre,
+                turno_nombre: observacion.turno_nombre,
+                materia_nombre: observacion.materia_nombre,
+                categoria_nombre: observacion.categoria_nombre,
+                nivel_relevancia: observacion.nivel_relevancia,
+                descripcion: observacion.descripcion,
+                fecha_ocurrencia: observacion.fecha_ocurrencia,
+                docente_nombre,
+                codigo_observacion: observacion.codigo_observacion,
+                visible_para_padre: observacion.visible_para_padre,
+                tutor_nombre: padre.nombre_completo,
+                mensaje_adicional,
+            });
+
+            const res = await this.enviarMensaje({ to: padre.celular, body });
+            if (res.success) {
+                enviados++;
+            } else {
+                fallidos++;
+            }
+
+            resultados.push({
+                padre_id: padre.padre_id,
+                nombre_completo: padre.nombre_completo,
+                celular: padre.numero_normalizado || padre.celular,
+                success: Boolean(res.success),
+                error: res.success ? null : (res.error || 'Error desconocido al enviar'),
+            });
+        }
+
+        const total_destinatarios = destinatarios.length;
+        const message =
+            enviados === total_destinatarios
+                ? `Notificación de WhatsApp enviada a ${enviados} de ${total_destinatarios} tutor(es).`
+                : enviados > 0
+                    ? `Envío parcial: ${enviados} enviado(s) y ${fallidos} fallido(s) de ${total_destinatarios} tutor(es).`
+                    : `No se pudo enviar la notificación de WhatsApp (${fallidos} fallo(s)).`;
+
+        return {
+            success: enviados > 0,
+            total_destinatarios,
+            enviados,
+            fallidos,
+            resultados,
+            message,
+        };
+    }
 }
 
 const whatsappService = new WhatsAppService();
