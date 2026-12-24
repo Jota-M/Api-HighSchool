@@ -12,6 +12,13 @@ import {
   dispararAsignacionMaterial
 } from '../services/prediccionAutomatica.js';
 import notificacionesAcademicas from '../utils/notificacionesAcademicas.js';
+import {
+  normalizarCodigoMateria,
+  determinarNivelTipo,
+  obtenerMallaOficial,
+  obtenerReglasGrado,
+  calcularNotaConsolidadaTrimestre,
+} from '../services/materiaFusionService.js';
 
 // =============================================
 // PERIODO EVALUACION
@@ -1007,18 +1014,20 @@ static async exportarParaSIE(req, res) {
       });
     }
 
-    let periodoEvaluacionId = periodo_evaluacion_id ? parseInt(periodo_evaluacion_id) : null;
+    const paraleloIdNum = parseInt(paralelo_id, 10);
+    let periodoEvaluacionId = periodo_evaluacion_id ? parseInt(periodo_evaluacion_id, 10) : null;
+    let periodoAcademicoId = null;
 
     if (!periodoEvaluacionId && trimestre) {
       const { rows: [periodo] } = await pool.query(`
-        SELECT pe.id
+        SELECT pe.id, pe.periodo_academico_id
         FROM periodo_evaluacion pe
         INNER JOIN periodo_academico pa ON pe.periodo_academico_id = pa.id
         WHERE pa.activo = true
           AND pe.orden = $1
           AND pe.activo = true
         LIMIT 1
-      `, [parseInt(trimestre)]);
+      `, [parseInt(trimestre, 10)]);
 
       if (!periodo) {
         return res.status(404).json({
@@ -1028,9 +1037,51 @@ static async exportarParaSIE(req, res) {
       }
 
       periodoEvaluacionId = periodo.id;
+      periodoAcademicoId = periodo.periodo_academico_id;
+    } else {
+      const { rows: [periodo] } = await pool.query(
+        `SELECT periodo_academico_id FROM periodo_evaluacion WHERE id = $1`,
+        [periodoEvaluacionId]
+      );
+      if (!periodo) {
+        return res.status(404).json({
+          success: false,
+          message: 'Período de evaluación no encontrado'
+        });
+      }
+      periodoAcademicoId = periodo.periodo_academico_id;
     }
 
-    // 1. Matrículas activas del paralelo
+    // 1. Obtener grado/nivel del paralelo para aplicar malla oficial y reglas de fusión
+    const { rows: [paraleloInfo] } = await pool.query(`
+      SELECT
+        p.id     AS paralelo_id,
+        g.id     AS grado_id,
+        g.orden  AS grado_orden,
+        n.codigo AS nivel_codigo,
+        n.nombre AS nivel_nombre,
+        n.modalidad_evaluacion
+      FROM paralelo p
+      INNER JOIN grado g           ON g.id = p.grado_id
+      INNER JOIN nivel_academico n ON n.id = g.nivel_academico_id
+      WHERE p.id = $1
+    `, [paraleloIdNum]);
+
+    if (!paraleloInfo) {
+      return res.status(404).json({
+        success: false,
+        message: 'Paralelo no encontrado'
+      });
+    }
+
+    const nivelTipo = determinarNivelTipo(
+      paraleloInfo.nivel_codigo,
+      paraleloInfo.nivel_nombre,
+      paraleloInfo.modalidad_evaluacion
+    );
+    const mallaOficial = obtenerMallaOficial(nivelTipo, paraleloInfo.grado_orden);
+
+    // 2. Matrículas activas del paralelo
     const { rows: matriculas } = await pool.query(`
       SELECT
         m.id        AS matricula_id,
@@ -1045,7 +1096,7 @@ static async exportarParaSIE(req, res) {
         AND m.estado       = 'activo'
         AND m.deleted_at   IS NULL
       ORDER BY e.apellido_paterno, e.apellido_materno, e.nombres
-    `, [parseInt(paralelo_id)]);
+    `, [paraleloIdNum]);
 
     if (matriculas.length === 0) {
       return res.status(404).json({
@@ -1054,20 +1105,66 @@ static async exportarParaSIE(req, res) {
       });
     }
 
-    // 2. Por cada matrícula obtener su boletín
+    // 3. Cargar materias del grado y reglas de fusión activas para esta gestión/grado
+    const { rows: gradoMaterias } = await pool.query(`
+      SELECT gm.id AS grado_materia_id, m.codigo AS materia_codigo, m.nombre AS materia_nombre
+      FROM grado_materia gm
+      INNER JOIN materia m ON m.id = gm.materia_id
+      WHERE gm.grado_id = $1
+        AND gm.activo = true
+        AND m.deleted_at IS NULL
+      ORDER BY gm.orden ASC, m.nombre ASC
+    `, [paraleloInfo.grado_id]);
+
+    const { reglasPorDestino } = await obtenerReglasGrado(periodoAcademicoId, paraleloInfo.grado_id);
+
+    // Solo exportar materias oficiales del nivel/grado al SIE
+    const materiasOficiales = nivelTipo === 'inicial'
+      ? gradoMaterias
+      : gradoMaterias.filter((gm) => mallaOficial.has(normalizarCodigoMateria(gm.materia_codigo)));
+
+    // 4. Cargar en una sola consulta todas las calificaciones del paralelo en el trimestre
+    const matriculaIds = matriculas.map((m) => m.matricula_id);
+    const { rows: calificaciones } = await pool.query(`
+      SELECT cp.matricula_id, cp.grado_materia_id, cp.nota_final
+      FROM calificacion_periodo cp
+      WHERE cp.matricula_id = ANY($1::int[])
+        AND cp.periodo_evaluacion_id = $2
+        AND cp.nota_final IS NOT NULL
+    `, [matriculaIds, periodoEvaluacionId]);
+
+    const notasPorMatricula = new Map();
+    for (const c of calificaciones) {
+      const mId = Number(c.matricula_id);
+      if (!notasPorMatricula.has(mId)) notasPorMatricula.set(mId, new Map());
+      notasPorMatricula.get(mId).set(Number(c.grado_materia_id), Math.round(Number(c.nota_final)));
+    }
+
+    // 5. Consolidar notas por estudiante aplicando reglas de fusión estrictas
     const estudiantes = [];
+    const advertencias = [];
 
     for (const m of matriculas) {
-      const boletin = await NotasCalculo.getBoletin(
-        m.matricula_id,
-        periodoEvaluacionId
-      );
-
-      // Convertir boletin → { "MATEMÁTICAS": 85, ... }
+      const mapaNotasGm = notasPorMatricula.get(Number(m.matricula_id)) || new Map();
       const materias = {};
-      for (const row of boletin) {
-        if (row.nota_final !== null) {
-          materias[row.materia_nombre] = Math.round(row.nota_final);
+      const nombreCompletoEst = `${m.apellido_paterno || ''} ${m.apellido_materno || ''}, ${m.nombres}`.trim();
+
+      for (const gm of materiasOficiales) {
+        const resMat = calcularNotaConsolidadaTrimestre(
+          Number(gm.grado_materia_id),
+          mapaNotasGm,
+          reglasPorDestino
+        );
+
+        if (resMat.tieneNota) {
+          materias[gm.materia_nombre] = resMat.nota;
+        } else if (resMat.incompleta) {
+          advertencias.push({
+            rude: m.rude || '',
+            estudiante: nombreCompletoEst,
+            materia: String(gm.materia_nombre || '').trim(),
+            faltantes: resMat.faltantes,
+          });
         }
       }
 
@@ -1084,11 +1181,13 @@ static async exportarParaSIE(req, res) {
     res.json({
       success: true,
       data: {
-        paralelo_id:           parseInt(paralelo_id),
+        paralelo_id:           paraleloIdNum,
         periodo_evaluacion_id: periodoEvaluacionId,
-        trimestre:             trimestre ? parseInt(trimestre) : null,
+        trimestre:             trimestre ? parseInt(trimestre, 10) : null,
         total:                 estudiantes.length,
-        estudiantes
+        estudiantes,
+        advertencias,
+        total_advertencias:    advertencias.length,
       }
     });
 

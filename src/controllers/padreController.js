@@ -7,81 +7,13 @@ import {
   normalizarCampo,
   numeroALiteralES,
 } from '../services/reportes/libretaEscolarPdf.js';
-
-function normalizarCodigoMateria(codigo = '') {
-  return String(codigo || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/\s+/g, '')
-    .trim()
-    .toUpperCase();
-}
-
-// Catálogo curricular oficial por nivel y grado (códigos normalizados sin tildes)
-const MALLA_OFICIAL_PRIMARIA = [
-  { codigo: 'COCOM', orden: 1, nombre: 'COMUNICACIÓN Y LENGUAJES (CASTELLANA, ORIGINARIA Y LENGUA EXTRANJERA)' },
-  { codigo: 'COCIE', orden: 2, nombre: 'CIENCIAS SOCIALES' },
-  { codigo: 'COEDU', orden: 3, nombre: 'EDUCACIÓN FÍSICA Y DEPORTES' },
-  { codigo: 'COEDUM', orden: 4, nombre: 'EDUCACIÓN MUSICAL' },
-  { codigo: 'COART', orden: 5, nombre: 'ARTES PLÁSTICAS Y VISUALES' },
-  { codigo: 'CIMAT', orden: 6, nombre: 'MATEMÁTICA' },
-  { codigo: 'CITEC', orden: 7, nombre: 'TÉCNICA TECNOLÓGICA' },
-  { codigo: 'VICIE', orden: 8, nombre: 'CIENCIAS NATURALES' },
-  { codigo: 'COVAL', orden: 9, nombre: 'VALORES, ESPIRITUALIDAD Y RELIGIONES' },
-];
-
-const MALLA_OFICIAL_SECUNDARIA_1_2 = [
-  { codigo: 'COCOM', orden: 1, nombre: 'COMUNICACIÓN Y LENGUAJES: LENGUA CASTELLANA Y ORIGINARIA' },
-  { codigo: 'COLEN-E', orden: 2, nombre: 'LENGUA EXTRANJERA' },
-  { codigo: 'COCIE', orden: 3, nombre: 'CIENCIAS SOCIALES' },
-  { codigo: 'COEDU', orden: 4, nombre: 'EDUCACIÓN FÍSICA Y DEPORTES' },
-  { codigo: 'COEDUM', orden: 5, nombre: 'EDUCACIÓN MUSICAL' },
-  { codigo: 'COART', orden: 6, nombre: 'ARTES PLÁSTICAS Y VISUALES' },
-  { codigo: 'CIMAT', orden: 7, nombre: 'MATEMÁTICA' },
-  { codigo: 'CITEC-G', orden: 8, nombre: 'TÉCNICA TECNOLÓGICA GENERAL' },
-  { codigo: 'VIBIO', orden: 9, nombre: 'CIENCIAS NATURALES: BIOLOGÍA - GEOGRAFÍA' },
-  { codigo: 'COCOS', orden: 10, nombre: 'COSMOVISIONES, FILOSOFÍA Y SICOLOGÍA' },
-  { codigo: 'COVAL', orden: 11, nombre: 'VALORES, ESPIRITUALIDAD Y RELIGIONES' },
-];
-
-const MALLA_OFICIAL_SECUNDARIA_3_6 = [
-  { codigo: 'COCOM', orden: 1, nombre: 'COMUNICACIÓN Y LENGUAJES: LENGUA CASTELLANA Y ORIGINARIA' },
-  { codigo: 'COLEN-E', orden: 2, nombre: 'LENGUA EXTRANJERA' },
-  { codigo: 'COCIE', orden: 3, nombre: 'CIENCIAS SOCIALES' },
-  { codigo: 'COEDU', orden: 4, nombre: 'EDUCACIÓN FÍSICA Y DEPORTES' },
-  { codigo: 'COEDUM', orden: 5, nombre: 'EDUCACIÓN MUSICAL' },
-  { codigo: 'COART', orden: 6, nombre: 'ARTES PLÁSTICAS Y VISUALES' },
-  { codigo: 'CIMAT', orden: 7, nombre: 'MATEMÁTICA' },
-  { codigo: 'VIBIO', orden: 8, nombre: 'CIENCIAS NATURALES: BIOLOGÍA - GEOGRAFÍA' },
-  { codigo: 'VIFIS', orden: 9, nombre: 'CIENCIAS NATURALES: FÍSICA' },
-  { codigo: 'VIQUI', orden: 10, nombre: 'CIENCIAS NATURALES: QUÍMICA' },
-  { codigo: 'COCOS', orden: 11, nombre: 'COSMOVISIONES, FILOSOFÍA Y SICOLOGÍA' },
-  { codigo: 'COVAL', orden: 12, nombre: 'VALORES, ESPIRITUALIDAD Y RELIGIONES' },
-];
-
-function obtenerMallaOficial(nivelTipo, gradoOrden) {
-  if (nivelTipo === 'primaria') {
-    return new Map(MALLA_OFICIAL_PRIMARIA.map((m) => [m.codigo, m]));
-  }
-  if (nivelTipo === 'secundaria') {
-    const lista = Number(gradoOrden) <= 2 ? MALLA_OFICIAL_SECUNDARIA_1_2 : MALLA_OFICIAL_SECUNDARIA_3_6;
-    return new Map(lista.map((m) => [m.codigo, m]));
-  }
-  return new Map();
-}
-
-function determinarNivelTipo(nivelCodigo = '', nivelNombre = '', modalidadEvaluacion = '') {
-  const cod = String(nivelCodigo || '').trim().toUpperCase();
-  if (cod === 'EDU-INI') return 'inicial';
-  if (cod === 'EDU-PRI') return 'primaria';
-  if (cod === 'EDU-SEC') return 'secundaria';
-
-  const mod = String(modalidadEvaluacion || '').toLowerCase();
-  const nom = String(nivelNombre || '').toLowerCase();
-  if (mod === 'cualitativa' || nom.includes('inicial')) return 'inicial';
-  if (nom.includes('primaria')) return 'primaria';
-  return 'secundaria';
-}
+import {
+  normalizarCodigoMateria,
+  determinarNivelTipo,
+  obtenerMallaOficial,
+  obtenerReglasGrado,
+  calcularNotaConsolidadaTrimestre,
+} from '../services/materiaFusionService.js';
 
 function formatearAnioEscolaridad(gradoOrden, gradoNombre = '', paraleloNombre = '') {
   const mapaOrden = {
@@ -424,13 +356,24 @@ class PadreController {
           AND pe.periodo_academico_id = $2
       `, [matriculaId, est.periodo_academico_id]);
 
-      // Mapear notas por `${grado_materia_id}_${orden}`
-      const mapaNotas = new Map();
+      // Mapear notas por trimestre: { 1: Map<gmId, nota>, 2: ..., 3: ... }
+      const notasPorTrimestre = {
+        1: new Map(),
+        2: new Map(),
+        3: new Map(),
+      };
       for (const r of calRes.rows) {
-        if (r.nota_final !== null && r.nota_final !== undefined) {
-          mapaNotas.set(`${r.grado_materia_id}_${Number(r.periodo_orden)}`, Math.round(Number(r.nota_final)));
+        const ord = Number(r.periodo_orden);
+        if (ord >= 1 && ord <= 3 && r.nota_final !== null && r.nota_final !== undefined) {
+          notasPorTrimestre[ord].set(Number(r.grado_materia_id), Math.round(Number(r.nota_final)));
         }
       }
+
+      // Cargar reglas de fusión / ponderación activas para esta gestión y grado
+      const { reglasPorDestino, origenesExternos } = await obtenerReglasGrado(
+        est.periodo_academico_id,
+        est.grado_id
+      );
 
       // Agrupar materias filtrando y ordenando según la malla oficial del nivel y grado
       const mallaOficial = obtenerMallaOficial(nivelTipo, est.grado_orden);
@@ -448,20 +391,57 @@ class PadreController {
       let sinNota = 0;
 
       for (const row of gmRes.rows) {
-        const n1 = mapaNotas.get(`${row.grado_materia_id}_1`);
-        const n2 = mapaNotas.get(`${row.grado_materia_id}_2`);
-        const n3 = mapaNotas.get(`${row.grado_materia_id}_3`);
-
-        const tiene1 = n1 !== undefined;
-        const tiene2 = n2 !== undefined;
-        const tiene3 = n3 !== undefined;
-        const tieneAlgunaNota = tiene1 || tiene2 || tiene3;
-        const tieneTodos = tiene1 && tiene2 && tiene3;
-
+        const gmId = Number(row.grado_materia_id);
         const codigoNorm = normalizarCodigoMateria(row.materia_codigo);
         const defOficial = mallaOficial.get(codigoNorm);
         const campo = normalizarCampo(row.area_nombre);
         const notaMinima = Number(row.nota_minima_aprobacion ?? 51);
+
+        // Materias de apoyo (no oficiales): NO van a la libreta PDF ni afectan promoción.
+        // Si ya están integradas en una materia fusionada (origenesExternos), no se duplican en `materiasApoyo`.
+        if (!defOficial) {
+          if (origenesExternos.has(gmId)) {
+            continue;
+          }
+          const t1Raw = notasPorTrimestre[1].get(gmId);
+          const t2Raw = notasPorTrimestre[2].get(gmId);
+          const t3Raw = notasPorTrimestre[3].get(gmId);
+          const tiene1Raw = t1Raw !== undefined;
+          const tiene2Raw = t2Raw !== undefined;
+          const tiene3Raw = t3Raw !== undefined;
+          if (tiene1Raw || tiene2Raw || tiene3Raw) {
+            const tieneTodosRaw = tiene1Raw && tiene2Raw && tiene3Raw;
+            const promRaw = tieneTodosRaw ? Math.round((t1Raw + t2Raw + t3Raw) / 3) : 0;
+            materiasApoyo.push({
+              nombre: String(row.materia_nombre || '').trim(),
+              codigo: String(row.materia_codigo || '').trim(),
+              campo: campo.titulo,
+              t1: tiene1Raw ? t1Raw : 0,
+              t2: tiene2Raw ? t2Raw : 0,
+              t3: tiene3Raw ? t3Raw : 0,
+              tiene1: tiene1Raw,
+              tiene2: tiene2Raw,
+              tiene3: tiene3Raw,
+              tieneTodos: tieneTodosRaw,
+              promedioNumeral: promRaw,
+              promedioLiteral: tieneTodosRaw ? numeroALiteralES(promRaw) : '_ _ _',
+            });
+          }
+          continue;
+        }
+
+        // Materia oficial: consolidar nota de cada trimestre (aplica regla si existe)
+        const res1 = calcularNotaConsolidadaTrimestre(gmId, notasPorTrimestre[1], reglasPorDestino);
+        const res2 = calcularNotaConsolidadaTrimestre(gmId, notasPorTrimestre[2], reglasPorDestino);
+        const res3 = calcularNotaConsolidadaTrimestre(gmId, notasPorTrimestre[3], reglasPorDestino);
+
+        const tiene1 = res1.tieneNota;
+        const tiene2 = res2.tieneNota;
+        const tiene3 = res3.tieneNota;
+        const n1 = res1.nota;
+        const n2 = res2.nota;
+        const n3 = res3.nota;
+        const tieneTodos = tiene1 && tiene2 && tiene3;
 
         let promedioNumeral = 0;
         let promedioLiteral = '_ _ _';
@@ -471,28 +451,6 @@ class PadreController {
           promedioNumeral = Math.round((n1 + n2 + n3) / 3);
           promedioLiteral = numeroALiteralES(promedioNumeral);
           aprobadoAnual = promedioNumeral >= notaMinima;
-        }
-
-        // Materias de apoyo (no oficiales): NO van a la libreta PDF ni afectan promoción,
-        // pero si tienen notas se devuelven en `materiasApoyo` para mostrarlas en pantalla
-        if (!defOficial) {
-          if (tieneAlgunaNota) {
-            materiasApoyo.push({
-              nombre: String(row.materia_nombre || '').trim(),
-              codigo: String(row.materia_codigo || '').trim(),
-              campo: campo.titulo,
-              t1: tiene1 ? n1 : 0,
-              t2: tiene2 ? n2 : 0,
-              t3: tiene3 ? n3 : 0,
-              tiene1,
-              tiene2,
-              tiene3,
-              tieneTodos,
-              promedioNumeral,
-              promedioLiteral,
-            });
-          }
-          continue;
         }
 
         materiasIncluidas++;
@@ -527,6 +485,23 @@ class PadreController {
           sinNota++;
         }
 
+        // Metadata de fusión (solo usada en la UI de pantalla; el PDF no la imprime)
+        const reglaDestino = reglasPorDestino.get(gmId);
+        const fusion = reglaDestino && reglaDestino.length > 0
+          ? {
+              componentes: reglaDestino.map((comp) => ({
+                codigo: comp.origen_codigo,
+                nombre: comp.origen_nombre,
+                porcentaje: comp.porcentaje,
+                t1: notasPorTrimestre[1].has(comp.origen_gm_id) ? notasPorTrimestre[1].get(comp.origen_gm_id) : null,
+                t2: notasPorTrimestre[2].has(comp.origen_gm_id) ? notasPorTrimestre[2].get(comp.origen_gm_id) : null,
+                t3: notasPorTrimestre[3].has(comp.origen_gm_id) ? notasPorTrimestre[3].get(comp.origen_gm_id) : null,
+              })),
+              incompleta: { 1: res1.incompleta, 2: res2.incompleta, 3: res3.incompleta },
+              faltantes: { 1: res1.faltantes, 2: res2.faltantes, 3: res3.faltantes },
+            }
+          : null;
+
         gruposMap.get(campo.key).materias.push({
           nombre: defOficial.nombre,
           codigo: String(row.materia_codigo || '').trim(),
@@ -542,6 +517,7 @@ class PadreController {
           aprobadoAnual,
           promedioNumeral,
           promedioLiteral,
+          fusion,
         });
       }
 
