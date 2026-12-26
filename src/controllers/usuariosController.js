@@ -24,10 +24,35 @@ class UsuariosController {
       let params = [];
       let paramCount = 1;
 
-      // Búsqueda por username o email
-      if (search) {
-        whereConditions.push(`(u.username ILIKE $${paramCount} OR u.email ILIKE $${paramCount})`);
-        params.push(`%${search}%`);
+      // Búsqueda insensible a mayúsculas y tildes por username, email o nombre completo
+      if (search && search.trim()) {
+        const searchNorm = search
+          .trim()
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '');
+        const norm = (expr) =>
+          `translate(lower(${expr}), 'áéíóúàèìòùäëïöüñ', 'aeiouaeiouaeioun')`;
+        whereConditions.push(`(
+          ${norm('u.username')} LIKE $${paramCount}
+          OR ${norm('u.email')} LIKE $${paramCount}
+          OR EXISTS (
+            SELECT 1 FROM padre_familia pf
+            WHERE pf.usuario_id = u.id AND pf.deleted_at IS NULL
+              AND ${norm("CONCAT_WS(' ', pf.nombres, pf.apellido_paterno, pf.apellido_materno)")} LIKE $${paramCount}
+          )
+          OR EXISTS (
+            SELECT 1 FROM docente d
+            WHERE d.usuario_id = u.id AND d.deleted_at IS NULL
+              AND ${norm("CONCAT_WS(' ', d.nombres, d.apellido_paterno, d.apellido_materno)")} LIKE $${paramCount}
+          )
+          OR EXISTS (
+            SELECT 1 FROM estudiante e
+            WHERE e.usuario_id = u.id AND e.deleted_at IS NULL
+              AND ${norm("CONCAT_WS(' ', e.nombres, e.apellido_paterno, e.apellido_materno)")} LIKE $${paramCount}
+          )
+        )`);
+        params.push(`%${searchNorm}%`);
         paramCount++;
       }
 
@@ -63,6 +88,14 @@ class UsuariosController {
         `SELECT 
           u.id, u.username, u.email, u.activo, u.verificado,
           u.ultimo_acceso, u.created_at,
+          COALESCE(
+            (SELECT NULLIF(TRIM(CONCAT_WS(' ', pf.nombres, pf.apellido_paterno, pf.apellido_materno)), '')
+             FROM padre_familia pf WHERE pf.usuario_id = u.id AND pf.deleted_at IS NULL LIMIT 1),
+            (SELECT NULLIF(TRIM(CONCAT_WS(' ', d.nombres, d.apellido_paterno, d.apellido_materno)), '')
+             FROM docente d WHERE d.usuario_id = u.id AND d.deleted_at IS NULL LIMIT 1),
+            (SELECT NULLIF(TRIM(CONCAT_WS(' ', e.nombres, e.apellido_paterno, e.apellido_materno)), '')
+             FROM estudiante e WHERE e.usuario_id = u.id AND e.deleted_at IS NULL LIMIT 1)
+          ) AS nombre_completo,
           json_agg(DISTINCT jsonb_build_object(
             'id', r.id,
             'nombre', r.nombre,
