@@ -18,6 +18,15 @@ router.get(
 );
 
 /**
+ * GET /padre/hijos/:estudiante_id/materias-dia?fecha=YYYY-MM-DD
+ * Materias programadas para un hijo en una fecha según su horario publicado.
+ */
+router.get(
+  '/hijos/:estudiante_id/materias-dia',
+  PadreController.getMateriasDiaHijo
+);
+
+/**
  * PATCH /api/padre/permisos/:id/cancelar
  * El padre cancela su propia solicitud pendiente.
  * Separado de solicitud_permiso.aprobar (que es para docentes/admins).

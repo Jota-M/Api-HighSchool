@@ -139,6 +139,192 @@ class PadreController {
     }
   }
 
+  // GET /padre/hijos/:estudiante_id/materias-dia?fecha=YYYY-MM-DD
+  static async getMateriasDiaHijo(req, res) {
+    try {
+      const estudianteId = parseInt(req.params.estudiante_id, 10);
+      if (!Number.isInteger(estudianteId) || estudianteId <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'Identificador de estudiante inválido',
+        });
+      }
+
+      const fechaParam = String(req.query.fecha || '').trim();
+      const hoy = new Date();
+      const hoyIso = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-${String(hoy.getDate()).padStart(2, '0')}`;
+      const fecha = fechaParam || hoyIso;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Formato de fecha inválido. Usá YYYY-MM-DD.',
+        });
+      }
+
+      // Verificar vínculo padre → hijo y obtener matrícula activa
+      const matRes = await pool.query(`
+        SELECT
+          m.id AS matricula_id,
+          COALESCE(m.paralelo_cursado_id, m.paralelo_id) AS paralelo_id,
+          m.periodo_academico_id
+        FROM padre_familia pf
+        INNER JOIN estudiante_tutor et ON et.padre_familia_id = pf.id
+        INNER JOIN estudiante e
+          ON e.id = et.estudiante_id
+          AND e.activo = true
+          AND e.deleted_at IS NULL
+        INNER JOIN matricula m
+          ON m.estudiante_id = e.id
+          AND m.estado = 'activo'
+          AND m.deleted_at IS NULL
+        WHERE pf.usuario_id = $1
+          AND e.id = $2
+        ORDER BY m.id DESC
+        LIMIT 1
+      `, [req.user.id, estudianteId]);
+
+      if (!matRes.rows[0]) {
+        return res.status(403).json({
+          success: false,
+          message: 'No tenés acceso a este estudiante o no tiene matrícula activa',
+        });
+      }
+
+      const { paralelo_id, periodo_academico_id } = matRes.rows[0];
+
+      const DIAS_NOMBRES = {
+        1: 'Lunes',
+        2: 'Martes',
+        3: 'Miércoles',
+        4: 'Jueves',
+        5: 'Viernes',
+        6: 'Sábado',
+        7: 'Domingo',
+      };
+      const diaRes = await pool.query(
+        'SELECT EXTRACT(ISODOW FROM $1::date)::integer AS dia',
+        [fecha]
+      );
+      const diaSemana = diaRes.rows[0]?.dia;
+      const diaSemanaNombre = DIAS_NOMBRES[diaSemana] || 'Día';
+
+      if (diaSemana === 7) {
+        return res.json({
+          success: true,
+          data: {
+            fecha,
+            dia_semana: 7,
+            dia_semana_nombre: diaSemanaNombre,
+            tiene_horario_publicado: true,
+            es_domingo: true,
+            mensaje: 'Los domingos no hay clases programadas.',
+            materias: [],
+          },
+        });
+      }
+
+      const horPubRes = await pool.query(`
+        SELECT id
+        FROM horario
+        WHERE paralelo_id = $1
+          AND periodo_academico_id = $2
+          AND estado = 'publicado'
+          AND deleted_at IS NULL
+        LIMIT 1
+      `, [paralelo_id, periodo_academico_id]);
+
+      const tieneHorarioPublicado = horPubRes.rows.length > 0;
+      let materias = [];
+
+      if (tieneHorarioPublicado) {
+        const matsRes = await pool.query(`
+          SELECT
+            ad.id AS asignacion_docente_id,
+            TRIM(mat.nombre) AS materia_nombre,
+            mat.color AS materia_color,
+            SUBSTRING(MIN(bh.hora_inicio)::text FROM 1 FOR 5) AS hora_inicio,
+            SUBSTRING(MAX(bh.hora_fin)::text FROM 1 FOR 5) AS hora_fin,
+            STRING_AGG(
+              CONCAT(
+                SUBSTRING(bh.hora_inicio::text FROM 1 FOR 5),
+                ' - ',
+                SUBSTRING(bh.hora_fin::text FROM 1 FOR 5)
+              ),
+              ', ' ORDER BY bh.hora_inicio
+            ) AS horarios_texto,
+            STRING_AGG(DISTINCT hd.aula, ', ') AS aula,
+            TRIM(COALESCE(d.nombres, '') || ' ' || COALESCE(d.apellidos, '')) AS docente_nombre
+          FROM horario h
+          INNER JOIN horario_detalle hd ON hd.horario_id = h.id AND hd.activo = true
+          INNER JOIN bloque_horario bh ON bh.id = hd.bloque_horario_id
+          INNER JOIN asignacion_docente ad
+            ON ad.paralelo_id = h.paralelo_id
+            AND ad.periodo_academico_id = h.periodo_academico_id
+            AND ad.activo = true
+            AND ad.deleted_at IS NULL
+            AND (
+              hd.asignacion_docente_id = ad.id
+              OR (hd.asignacion_docente_id IS NULL AND hd.grado_materia_id = ad.grado_materia_id)
+            )
+          INNER JOIN grado_materia gm ON gm.id = ad.grado_materia_id
+          INNER JOIN materia mat ON mat.id = gm.materia_id
+          LEFT JOIN docente d ON d.id = ad.docente_id
+          WHERE h.paralelo_id = $1
+            AND h.periodo_academico_id = $2
+            AND h.estado = 'publicado'
+            AND h.deleted_at IS NULL
+            AND hd.dia_semana = $3
+          GROUP BY ad.id, mat.nombre, mat.color, d.nombres, d.apellidos
+          ORDER BY MIN(bh.hora_inicio) ASC, TRIM(mat.nombre) ASC
+        `, [paralelo_id, periodo_academico_id, diaSemana]);
+        materias = matsRes.rows;
+      } else {
+        const matsRes = await pool.query(`
+          SELECT
+            ad.id AS asignacion_docente_id,
+            TRIM(mat.nombre) AS materia_nombre,
+            mat.color AS materia_color,
+            NULL::text AS hora_inicio,
+            NULL::text AS hora_fin,
+            NULL::text AS horarios_texto,
+            NULL::text AS aula,
+            TRIM(COALESCE(d.nombres, '') || ' ' || COALESCE(d.apellidos, '')) AS docente_nombre
+          FROM asignacion_docente ad
+          INNER JOIN grado_materia gm ON gm.id = ad.grado_materia_id
+          INNER JOIN materia mat ON mat.id = gm.materia_id
+          LEFT JOIN docente d ON d.id = ad.docente_id
+          WHERE ad.paralelo_id = $1
+            AND ad.periodo_academico_id = $2
+            AND ad.activo = true
+            AND ad.deleted_at IS NULL
+          ORDER BY TRIM(mat.nombre) ASC
+        `, [paralelo_id, periodo_academico_id]);
+        materias = matsRes.rows;
+      }
+
+      res.json({
+        success: true,
+        data: {
+          fecha,
+          dia_semana: diaSemana,
+          dia_semana_nombre: diaSemanaNombre,
+          tiene_horario_publicado: tieneHorarioPublicado,
+          es_domingo: false,
+          mensaje: tieneHorarioPublicado && materias.length === 0
+            ? `No hay materias programadas para el ${diaSemanaNombre.toLowerCase()}.`
+            : null,
+          materias,
+        },
+      });
+    } catch (error) {
+      console.error('Error al obtener materias del día del hijo:', error);
+      res.status(500).json({
+        success: false,
+        message: 'Error al obtener las materias del día: ' + error.message,
+      });
+    }
+  }
+
   static async cancelarPermiso(req, res) {
     try {
       const { id } = req.params;
@@ -164,18 +350,12 @@ class PadreController {
 
       const result = await pool.query(`
         UPDATE solicitud_permiso
-        SET estado = 'cancelada', updated_at = CURRENT_TIMESTAMP
+        SET estado = 'cancelada', revisado_por = $2, updated_at = CURRENT_TIMESTAMP
         WHERE id = $1
         RETURNING *
-      `, [id]);
+      `, [id, usuario_id]);
 
       const solicitud = result.rows[0];
-
-      await pool.query(`
-        INSERT INTO solicitud_permiso_historial
-          (solicitud_permiso_id, estado_anterior, estado_nuevo, usuario_id, comentario)
-        VALUES ($1, 'pendiente', 'cancelada', $2, 'Cancelada por el padre de familia')
-      `, [solicitud.id, usuario_id]);
 
       const reqInfo = RequestInfo.extract(req);
       await ActividadLog.create({

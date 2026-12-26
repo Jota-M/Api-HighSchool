@@ -63,6 +63,7 @@ class SolicitudPermisoController {
     try {
       const {
         estudiante_id, padre_familia_id, asignacion_docente_id,
+        asignacion_docente_ids,
         fecha_ausencia, es_dia_completo, hora_inicio, hora_fin,
         motivo, descripcion
       } = req.body;
@@ -74,6 +75,130 @@ class SolicitudPermisoController {
         });
       }
 
+      const esDiaCompletoBool = !(es_dia_completo === false || es_dia_completo === 'false');
+
+      // Parsear asignacion_docente_ids (array JSON, string JSON, CSV o valor único)
+      let asigIds = [];
+      if (asignacion_docente_ids !== undefined && asignacion_docente_ids !== null && asignacion_docente_ids !== '') {
+        let rawList = [];
+        if (Array.isArray(asignacion_docente_ids)) {
+          rawList = asignacion_docente_ids;
+        } else if (typeof asignacion_docente_ids === 'string') {
+          const trimmed = asignacion_docente_ids.trim();
+          if (trimmed.startsWith('[')) {
+            try {
+              const parsed = JSON.parse(trimmed);
+              if (Array.isArray(parsed)) rawList = parsed;
+            } catch {
+              rawList = [];
+            }
+          } else {
+            rawList = trimmed.split(',').map(v => v.trim());
+          }
+        } else {
+          rawList = [asignacion_docente_ids];
+        }
+        const vistos = new Set();
+        for (const item of rawList) {
+          const n = parseInt(item, 10);
+          if (Number.isInteger(n) && n > 0 && !vistos.has(n)) {
+            vistos.add(n);
+            asigIds.push(n);
+          }
+        }
+      }
+
+      // ── Caso 1: permiso parcial con 1 o más materias seleccionadas ──
+      if (asigIds.length > 0) {
+        // Validar duplicados para TODAS antes de crear nada
+        for (const asigId of asigIds) {
+          const duplicada = await SolicitudPermiso.existeParaFecha(
+            estudiante_id, fecha_ausencia, asigId
+          );
+          if (duplicada) {
+            return res.status(409).json({
+              success: false,
+              message: 'Ya existe una solicitud de permiso activa para esa fecha en una de las materias seleccionadas'
+            });
+          }
+        }
+
+        let archivo_adjunto_url = req.body.archivo_adjunto_url || null;
+        if (req.file) {
+          const ext = req.file.originalname.split('.').pop();
+          const uploadResult = await UploadFile.uploadFromBuffer(
+            req.file.buffer,
+            'permisos_adjuntos',
+            `permiso_${Date.now()}.${ext}`,
+            'raw'
+          );
+          archivo_adjunto_url = uploadResult.url;
+        }
+
+        let padreFamiliaId = padre_familia_id || null;
+        if (!padreFamiliaId && req.user?.id) {
+          padreFamiliaId = await SolicitudPermiso.resolverPadreFamiliaId(req.user.id);
+        }
+
+        const reqInfo = RequestInfo.extract(req);
+        const creadas = [];
+
+        for (const asigId of asigIds) {
+          let hIni = hora_inicio || null;
+          let hFin = hora_fin || null;
+          if (!hIni || !hFin) {
+            const infoHorario = await Asistencia.validarHorarioClase(asigId, fecha_ausencia);
+            if (!hIni && infoHorario?.hora_inicio) {
+              hIni = String(infoHorario.hora_inicio).slice(0, 5);
+            }
+            if (!hFin && infoHorario?.hora_fin) {
+              hFin = String(infoHorario.hora_fin).slice(0, 5);
+            }
+          }
+
+          const solicitud = await SolicitudPermiso.create({
+            estudiante_id,
+            padre_familia_id: padreFamiliaId,
+            asignacion_docente_id: asigId,
+            fecha_ausencia,
+            es_dia_completo: false,
+            hora_inicio: hIni,
+            hora_fin: hFin,
+            motivo,
+            descripcion: descripcion || null,
+            archivo_adjunto_url
+          });
+
+          await ActividadLog.create({
+            usuario_id: req.user.id,
+            accion: 'crear',
+            modulo: 'solicitud_permiso',
+            tabla_afectada: 'solicitud_permiso',
+            registro_id: solicitud.id,
+            datos_nuevos: solicitud,
+            ip_address: reqInfo.ip,
+            user_agent: reqInfo.userAgent,
+            resultado: 'exitoso',
+            mensaje: `Solicitud de permiso creada: ${solicitud.codigo_solicitud}`
+          });
+
+          creadas.push(solicitud);
+        }
+
+        return res.status(201).json({
+          success: true,
+          message: creadas.length === 1
+            ? 'Solicitud de permiso creada exitosamente'
+            : `${creadas.length} solicitudes de permiso creadas exitosamente`,
+          data: {
+            solicitud: creadas[0],
+            solicitudes: creadas,
+            total_creadas: creadas.length
+          }
+        });
+      }
+
+      // ── Caso 2: permiso único (día completo o asignacion_docente_id legacy) ──
       const duplicada = await SolicitudPermiso.existeParaFecha(
         estudiante_id, fecha_ausencia, asignacion_docente_id
       );
@@ -96,12 +221,17 @@ class SolicitudPermisoController {
         archivo_adjunto_url = uploadResult.url;
       }
 
+      let padreFamiliaId = padre_familia_id || null;
+      if (!padreFamiliaId && req.user?.id) {
+        padreFamiliaId = await SolicitudPermiso.resolverPadreFamiliaId(req.user.id);
+      }
+
       const solicitud = await SolicitudPermiso.create({
         estudiante_id,
-        padre_familia_id: padre_familia_id || null,
+        padre_familia_id: padreFamiliaId,
         asignacion_docente_id: asignacion_docente_id || null,
         fecha_ausencia,
-        es_dia_completo: es_dia_completo ?? true,
+        es_dia_completo: esDiaCompletoBool,
         hora_inicio: hora_inicio || null,
         hora_fin: hora_fin || null,
         motivo,
@@ -126,7 +256,7 @@ class SolicitudPermisoController {
       res.status(201).json({
         success: true,
         message: 'Solicitud de permiso creada exitosamente',
-        data: { solicitud }
+        data: { solicitud, solicitudes: [solicitud], total_creadas: 1 }
       });
     } catch (error) {
       console.error('Error al crear solicitud:', error);
@@ -163,12 +293,13 @@ class SolicitudPermisoController {
         return res.status(404).json({ success: false, message: 'Solicitud no encontrada' });
       }
 
-      const solicitud = await SolicitudPermiso.cambiarEstado(id, {
+      const resultado = await SolicitudPermiso.cambiarEstado(id, {
         estado,
         revisado_por: req.user.id,
         motivo_rechazo: motivo_rechazo || null,
         observaciones_revisor: observaciones_revisor || null
       });
+      const { asistencias_sincronizadas = 0, ...solicitud } = resultado;
 
       const reqInfo = RequestInfo.extract(req);
       await ActividadLog.create({
@@ -178,7 +309,7 @@ class SolicitudPermisoController {
         tabla_afectada: 'solicitud_permiso',
         registro_id: solicitud.id,
         datos_anteriores: { estado: solicitudAnterior.estado },
-        datos_nuevos: { estado: solicitud.estado },
+        datos_nuevos: { estado: solicitud.estado, asistencias_sincronizadas },
         ip_address: reqInfo.ip,
         user_agent: reqInfo.userAgent,
         resultado: 'exitoso',
@@ -188,7 +319,7 @@ class SolicitudPermisoController {
       res.json({
         success: true,
         message: `Solicitud ${estado} exitosamente`,
-        data: { solicitud }
+        data: { solicitud, asistencias_sincronizadas }
       });
     } catch (error) {
       console.error('Error al cambiar estado:', error);

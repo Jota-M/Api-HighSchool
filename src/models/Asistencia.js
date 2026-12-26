@@ -98,8 +98,25 @@ class SolicitudPermiso {
       params.push(fecha_fin);
     }
     if (asignacion_docente_id) {
-      where.push(`sp.asignacion_docente_id = $${p++}`);
+      where.push(`(
+        sp.asignacion_docente_id = $${p}
+        OR (
+          sp.asignacion_docente_id IS NULL
+          AND EXISTS (
+            SELECT 1
+            FROM asignacion_docente ad_f
+            INNER JOIN matricula m_f
+              ON COALESCE(m_f.paralelo_cursado_id, m_f.paralelo_id) = ad_f.paralelo_id
+              AND m_f.periodo_academico_id = ad_f.periodo_academico_id
+              AND m_f.estado = 'activo'
+              AND m_f.deleted_at IS NULL
+            WHERE ad_f.id = $${p}
+              AND m_f.estudiante_id = sp.estudiante_id
+          )
+        )
+      )`);
       params.push(asignacion_docente_id);
+      p++;
     }
 
     const whereClause = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -173,6 +190,15 @@ class SolicitudPermiso {
     return result.rows[0];
   }
 
+  // Resolver padre_familia_id a partir del usuario autenticado
+  static async resolverPadreFamiliaId(usuario_id) {
+    const result = await pool.query(
+      `SELECT id FROM padre_familia WHERE usuario_id = $1 AND deleted_at IS NULL LIMIT 1`,
+      [usuario_id]
+    );
+    return result.rows[0]?.id || null;
+  }
+
   // Aprobar o rechazar solicitud
   static async cambiarEstado(id, { estado, revisado_por, motivo_rechazo, observaciones_revisor }) {
     const estadosValidos = ['aprobada', 'rechazada', 'cancelada'];
@@ -180,31 +206,128 @@ class SolicitudPermiso {
       throw new Error(`Estado inválido: ${estado}`);
     }
 
-    const query = `
-      UPDATE solicitud_permiso
-      SET
-        estado                = $1,
-        revisado_por          = $2,
-        fecha_revision        = CURRENT_TIMESTAMP,
-        motivo_rechazo        = $3,
-        observaciones_revisor = $4,
-        updated_at            = CURRENT_TIMESTAMP
-      WHERE id = $5
-        AND estado = 'pendiente'
-      RETURNING *
-    `;
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
 
-    const result = await pool.query(query, [
-      estado, revisado_por,
-      motivo_rechazo || null, observaciones_revisor || null,
-      id
-    ]);
+      const query = `
+        UPDATE solicitud_permiso
+        SET
+          estado                = $1,
+          revisado_por          = $2,
+          fecha_revision        = CURRENT_TIMESTAMP,
+          motivo_rechazo        = $3,
+          observaciones_revisor = $4,
+          updated_at            = CURRENT_TIMESTAMP
+        WHERE id = $5
+          AND estado = 'pendiente'
+        RETURNING *
+      `;
 
-    if (!result.rows[0]) {
-      throw new Error('Solicitud no encontrada o ya fue procesada');
+      const result = await client.query(query, [
+        estado, revisado_por,
+        motivo_rechazo || null, observaciones_revisor || null,
+        id
+      ]);
+
+      if (!result.rows[0]) {
+        throw new Error('Solicitud no encontrada o ya fue procesada');
+      }
+
+      const solicitud = result.rows[0];
+      let asistencias_sincronizadas = 0;
+
+      if (estado === 'aprobada') {
+        const matRes = await client.query(`
+          SELECT id, COALESCE(paralelo_cursado_id, paralelo_id) AS paralelo_id, periodo_academico_id
+          FROM matricula
+          WHERE estudiante_id = $1 AND estado = 'activo' AND deleted_at IS NULL
+          ORDER BY id DESC
+          LIMIT 1
+        `, [solicitud.estudiante_id]);
+
+        const matricula = matRes.rows[0];
+        if (matricula) {
+          let asignacionIds = [];
+          if (solicitud.asignacion_docente_id) {
+            asignacionIds = [solicitud.asignacion_docente_id];
+          } else {
+            const asigRes = await client.query(`
+              SELECT DISTINCT ad.id
+              FROM asignacion_docente ad
+              WHERE ad.paralelo_id = $1
+                AND ad.periodo_academico_id = $2
+                AND ad.activo = true
+                AND ad.deleted_at IS NULL
+                AND (
+                  EXISTS (
+                    SELECT 1
+                    FROM horario_detalle hd
+                    INNER JOIN horario h ON hd.horario_id = h.id
+                    WHERE (
+                      hd.asignacion_docente_id = ad.id
+                      OR (
+                        hd.asignacion_docente_id IS NULL
+                        AND hd.grado_materia_id = ad.grado_materia_id
+                        AND h.paralelo_id = ad.paralelo_id
+                      )
+                    )
+                      AND hd.activo = true
+                      AND h.estado = 'publicado'
+                      AND h.deleted_at IS NULL
+                      AND hd.dia_semana = EXTRACT(ISODOW FROM $3::date)::integer
+                  )
+                  OR EXISTS (
+                    SELECT 1
+                    FROM asistencia a_ex
+                    WHERE a_ex.matricula_id = $4
+                      AND a_ex.asignacion_docente_id = ad.id
+                      AND a_ex.fecha = $3::date
+                  )
+                )
+            `, [matricula.paralelo_id, matricula.periodo_academico_id, solicitud.fecha_ausencia, matricula.id]);
+            asignacionIds = asigRes.rows.map(r => r.id);
+          }
+
+          const justificacion = 'Permiso aprobado: ' + solicitud.motivo;
+          for (const asigId of asignacionIds) {
+            const syncRes = await client.query(`
+              INSERT INTO asistencia (
+                matricula_id, asignacion_docente_id, fecha, estado,
+                solicitud_permiso_id, justificacion, marcado_por,
+                hora_marcacion, dispositivo, observaciones
+              )
+              VALUES ($1, $2, $3, 'justificado', $4, $5, $6, CURRENT_TIME, 'sistema', $7)
+              ON CONFLICT (matricula_id, asignacion_docente_id, fecha)
+              DO UPDATE SET
+                estado               = 'justificado',
+                solicitud_permiso_id = EXCLUDED.solicitud_permiso_id,
+                justificacion        = EXCLUDED.justificacion,
+                updated_at           = CURRENT_TIMESTAMP
+              WHERE asistencia.estado IN ('ausente', 'falta_parcial', 'justificado')
+              RETURNING id
+            `, [
+              matricula.id,
+              asigId,
+              solicitud.fecha_ausencia,
+              solicitud.id,
+              justificacion,
+              revisado_por,
+              solicitud.descripcion || null,
+            ]);
+            asistencias_sincronizadas += syncRes.rowCount || 0;
+          }
+        }
+      }
+
+      await client.query('COMMIT');
+      return { ...solicitud, asistencias_sincronizadas };
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
     }
-
-    return result.rows[0];
   }
 
   // Historial de una solicitud
@@ -343,6 +466,8 @@ class Asistencia {
       dia_semana_nombre: DIAS_NOMBRES[diaSemana] || 'Día',
       dias_permitidos: diasPermitidosNombres,
       horarios_texto: claseRes.rows[0]?.horarios_texto || null,
+      hora_inicio: claseRes.rows[0]?.hora_inicio || null,
+      hora_fin: claseRes.rows[0]?.hora_fin || null,
       aula: claseRes.rows[0]?.aula || null
     };
   }
@@ -442,11 +567,21 @@ class Asistencia {
           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
           ON CONFLICT (matricula_id, asignacion_docente_id, fecha)
           DO UPDATE SET
-            estado         = EXCLUDED.estado,
-            marcado_por    = EXCLUDED.marcado_por,
-            hora_marcacion = EXCLUDED.hora_marcacion,
-            observaciones  = EXCLUDED.observaciones,
-            updated_at     = CURRENT_TIMESTAMP
+            estado               = EXCLUDED.estado,
+            solicitud_permiso_id = CASE
+              WHEN EXCLUDED.estado = 'justificado'
+                THEN COALESCE(EXCLUDED.solicitud_permiso_id, asistencia.solicitud_permiso_id)
+              ELSE EXCLUDED.solicitud_permiso_id
+            END,
+            justificacion        = CASE
+              WHEN EXCLUDED.estado = 'justificado'
+                THEN COALESCE(EXCLUDED.justificacion, asistencia.justificacion)
+              ELSE EXCLUDED.justificacion
+            END,
+            marcado_por          = EXCLUDED.marcado_por,
+            hora_marcacion       = EXCLUDED.hora_marcacion,
+            observaciones        = EXCLUDED.observaciones,
+            updated_at           = CURRENT_TIMESTAMP
           RETURNING *
         `;
         const r = await client.query(q, [
@@ -516,11 +651,12 @@ class Asistencia {
     const dataQuery = `
       SELECT
         a.*,
-        e.nombres   AS estudiante_nombres,
-        e.apellidos AS estudiante_apellidos,
-        e.codigo    AS estudiante_codigo,
-        mat.nombre  AS materia_nombre,
-        u.username  AS marcado_por_username
+        e.nombres           AS estudiante_nombres,
+        e.apellidos         AS estudiante_apellidos,
+        e.codigo            AS estudiante_codigo,
+        mat.nombre          AS materia_nombre,
+        u.username          AS marcado_por_username,
+        sp.codigo_solicitud AS permiso_codigo
       FROM asistencia a
       INNER JOIN matricula m         ON a.matricula_id = m.id
       INNER JOIN estudiante e        ON m.estudiante_id = e.id
@@ -528,6 +664,7 @@ class Asistencia {
       INNER JOIN grado_materia gm    ON ad.grado_materia_id = gm.id
       INNER JOIN materia mat         ON gm.materia_id = mat.id
       INNER JOIN usuarios u          ON a.marcado_por = u.id
+      LEFT JOIN  solicitud_permiso sp ON a.solicitud_permiso_id = sp.id
       ${whereClause}
       ORDER BY a.fecha DESC, e.apellidos, e.nombres
       LIMIT $${p} OFFSET $${p + 1}
@@ -614,16 +751,25 @@ class Asistencia {
     const query = `
       SELECT
         a.id,
-        a.estado,
+        COALESCE(a.estado, CASE WHEN sp.id IS NOT NULL THEN 'justificado' END) AS estado,
         a.hora_marcacion,
         a.observaciones,
-        a.solicitud_permiso_id,
-        m.id        AS matricula_id,
-        e.id        AS estudiante_id,
-        e.codigo    AS estudiante_codigo,
-        e.nombres   AS estudiante_nombres,
-        e.apellidos AS estudiante_apellidos,
-        e.foto_url  AS estudiante_foto
+        COALESCE(a.solicitud_permiso_id, sp.id) AS solicitud_permiso_id,
+        COALESCE(a.justificacion, CASE WHEN sp.id IS NOT NULL THEN 'Permiso aprobado: ' || sp.motivo END) AS justificacion,
+        (sp.id IS NOT NULL) AS tiene_permiso_aprobado,
+        sp.id               AS permiso_id,
+        sp.codigo_solicitud AS permiso_codigo,
+        sp.motivo           AS permiso_motivo,
+        sp.es_dia_completo  AS permiso_es_dia_completo,
+        sp.hora_inicio      AS permiso_hora_inicio,
+        sp.hora_fin         AS permiso_hora_fin,
+        sp.descripcion      AS permiso_descripcion,
+        m.id                AS matricula_id,
+        e.id                AS estudiante_id,
+        e.codigo            AS estudiante_codigo,
+        e.nombres           AS estudiante_nombres,
+        e.apellidos         AS estudiante_apellidos,
+        e.foto_url          AS estudiante_foto
       FROM asignacion_docente ad
       -- Con el JOIN directo obtenemos paralelo_id Y periodo_academico_id en un solo paso
       INNER JOIN matricula m
@@ -636,6 +782,23 @@ class Asistencia {
         ON  a.matricula_id          = m.id
         AND a.asignacion_docente_id = $1
         AND a.fecha                 = $2
+      LEFT JOIN LATERAL (
+        SELECT
+          sp1.id,
+          sp1.codigo_solicitud,
+          sp1.motivo,
+          sp1.es_dia_completo,
+          sp1.hora_inicio,
+          sp1.hora_fin,
+          sp1.descripcion
+        FROM solicitud_permiso sp1
+        WHERE sp1.estudiante_id = e.id
+          AND sp1.fecha_ausencia = $2::date
+          AND sp1.estado = 'aprobada'
+          AND (sp1.asignacion_docente_id = $1 OR sp1.asignacion_docente_id IS NULL)
+        ORDER BY (sp1.asignacion_docente_id IS NOT NULL) DESC, sp1.id DESC
+        LIMIT 1
+      ) sp ON true
       WHERE ad.id     = $1
         AND ad.activo = true
       ORDER BY e.apellidos, e.nombres
