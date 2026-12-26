@@ -112,6 +112,33 @@ class SolicitudPermiso {
               AND m_f.deleted_at IS NULL
             WHERE ad_f.id = $${p}
               AND m_f.estudiante_id = sp.estudiante_id
+              AND (
+                EXISTS (
+                  SELECT 1
+                  FROM horario_detalle hd_f
+                  INNER JOIN horario h_f ON hd_f.horario_id = h_f.id
+                  WHERE (
+                    hd_f.asignacion_docente_id = ad_f.id
+                    OR (
+                      hd_f.asignacion_docente_id IS NULL
+                      AND hd_f.grado_materia_id = ad_f.grado_materia_id
+                      AND h_f.paralelo_id = ad_f.paralelo_id
+                    )
+                  )
+                    AND hd_f.activo = true
+                    AND h_f.estado = 'publicado'
+                    AND h_f.deleted_at IS NULL
+                    AND hd_f.dia_semana = EXTRACT(ISODOW FROM sp.fecha_ausencia)::integer
+                )
+                OR NOT EXISTS (
+                  SELECT 1
+                  FROM horario h_pub
+                  WHERE h_pub.paralelo_id = ad_f.paralelo_id
+                    AND h_pub.periodo_academico_id = ad_f.periodo_academico_id
+                    AND h_pub.estado = 'publicado'
+                    AND h_pub.deleted_at IS NULL
+                )
+              )
           )
         )
       )`);
