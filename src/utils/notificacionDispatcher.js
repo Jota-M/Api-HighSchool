@@ -4,6 +4,7 @@
 
 import whatsappService from './whatsappService.js';
 import emailService    from './emailService.js';
+import pushService     from './pushService.js';
 import NotificacionInstitucional from '../models/Notificacion.js';
 
 class NotificacionDispatcher {
@@ -45,6 +46,14 @@ class NotificacionDispatcher {
       const promesas = [];
       if (notif.enviar_whatsapp) promesas.push(this._enviarWhatsApp(notif, registros));
       if (notif.enviar_email)    promesas.push(this._enviarEmail(notif, registros));
+      if (notif.enviar_interno) {
+        const usuarioIds = destinatarios.map(d => d.usuario_id);
+        promesas.push(
+          pushService
+            .enviarPush(usuarioIds, notif)
+            .catch(err => console.error('❌ Error en envío push:', err.message))
+        );
+      }
 
       await Promise.allSettled(promesas);
 

@@ -288,7 +288,7 @@ class NotificacionInstitucional {
           FROM docente d
           INNER JOIN usuarios u ON d.usuario_id = u.id
           WHERE d.activo = true AND d.deleted_at IS NULL
-            AND u.activo = true AND d.celular IS NOT NULL
+            AND u.activo = true
             ${filtroDocente}
         `,
         params: pDocente,
@@ -340,7 +340,6 @@ class NotificacionInstitucional {
           FROM padre_familia pf
           INNER JOIN usuarios u ON pf.usuario_id = u.id
           WHERE pf.deleted_at IS NULL AND u.activo = true
-            AND pf.celular IS NOT NULL
             ${filtrosPadre.length ? 'AND ' + filtrosPadre.join(' AND ') : ''}
         `,
         params: pPadre,
@@ -423,11 +422,14 @@ class NotificacionInstitucional {
 
       for (const dest of destinatarios) {
         for (const canal of canales) {
+          const celular = dest.celular?.trim() || null;
+          const email   = dest.email?.trim()   || null;
+
           // Omitir si no tiene el dato de contacto para ese canal
           const tieneContacto =
-            (canal === 'whatsapp' && dest.celular) ||
-            (canal === 'email'    && dest.email)   ||
-            (canal === 'interno'  && dest.usuario_id);
+            (canal === 'whatsapp' && Boolean(celular)) ||
+            (canal === 'email'    && Boolean(email))   ||
+            (canal === 'interno'  && Boolean(dest.usuario_id));
 
           const r = await client.query(`
             INSERT INTO notificacion_destinatario (
@@ -441,7 +443,7 @@ class NotificacionInstitucional {
             RETURNING *
           `, [
             notificacion_id, dest.usuario_id,
-            dest.nombre, dest.celular || null, dest.email || null,
+            dest.nombre, celular, email,
             dest.rol, canal,
             tieneContacto ? 'pendiente' : 'omitido',
           ]);
