@@ -2,7 +2,8 @@
 // Envío de notificaciones push via Firebase Cloud Messaging (FCM)
 
 import dotenv from 'dotenv';
-import admin from 'firebase-admin';
+import { initializeApp, cert, getApps, getApp } from 'firebase-admin/app';
+import { getMessaging } from 'firebase-admin/messaging';
 import { pool } from '../db/pool.js';
 
 dotenv.config();
@@ -35,13 +36,11 @@ class PushService {
       const jsonStr = Buffer.from(b64, 'base64').toString('utf8');
       const serviceAccount = JSON.parse(jsonStr);
 
-      if (!admin.apps.length) {
-        admin.initializeApp({
-          credential: admin.credential.cert(serviceAccount),
-        });
-      }
+      const app = getApps().length
+        ? getApp()
+        : initializeApp({ credential: cert(serviceAccount) });
 
-      this.messaging = admin.messaging();
+      this.messaging = getMessaging(app);
       console.log('✅ Firebase Admin (FCM) inicializado');
     } catch (error) {
       console.error('❌ Error al inicializar Firebase Admin (push desactivado):', error.message);
