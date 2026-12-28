@@ -590,8 +590,8 @@ class ReservaCupoController {
     }
 
     // 2. Líneas superiores
-    const topBarColor = esNoContinua ? '#b91c1c' : (esEspera ? '#d97706' : darkBlue);
-    const topBorderColor = esNoContinua ? '#fca5a5' : (esEspera ? '#fde68a' : yellowBorder);
+    const topBarColor = (esNoContinua || esAnulada) ? '#b91c1c' : (esEspera ? '#d97706' : darkBlue);
+    const topBorderColor = (esNoContinua || esAnulada) ? '#fca5a5' : (esEspera ? '#fde68a' : yellowBorder);
     doc.rect(startX, startY, pageWidth, 4).fill(topBarColor);
     doc.rect(startX, startY + 4, pageWidth, 2).fill(topBorderColor);
 
@@ -617,20 +617,20 @@ class ReservaCupoController {
     const boxReciboH = 38;
 
     doc.rect(boxReciboX, boxReciboY, boxReciboW, boxReciboH)
-      .fillAndStroke(bgLight, esNoContinua ? '#b91c1c' : (esEspera ? '#d97706' : darkBlue));
+      .fillAndStroke(bgLight, (esNoContinua || esAnulada) ? '#b91c1c' : (esEspera ? '#d97706' : darkBlue));
 
     let tituloReciboBox = 'RECIBO DE RESERVA DE CUPO';
-    if (esHermano) {
+    if (esAnulada) {
+      tituloReciboBox = esHermano ? 'RESERVA HERMANO ANULADA' : 'RESERVA ANULADA';
+    } else if (esHermano) {
       tituloReciboBox = esEspera ? 'LISTA DE ESPERA FAMILIAR' : 'RESERVA PRIORITARIA HERMANO';
     } else if (esNoContinua) {
       tituloReciboBox = 'CONSTANCIA DE NO CONTINUIDAD';
-    } else if (esAnulada) {
-      tituloReciboBox = 'RESERVA ANULADA';
     }
 
-    doc.fontSize(7.5).font('Helvetica-Bold').fillColor(esNoContinua ? '#b91c1c' : (esEspera ? '#d97706' : darkBlue))
+    doc.fontSize(7.5).font('Helvetica-Bold').fillColor((esNoContinua || esAnulada) ? '#b91c1c' : (esEspera ? '#d97706' : darkBlue))
       .text(tituloReciboBox, boxReciboX, boxReciboY + 6, { width: boxReciboW, align: 'center' });
-    doc.fontSize(11).font('Helvetica-Bold').fillColor(esNoContinua ? '#b91c1c' : (esEspera ? '#d97706' : '#dc2626'))
+    doc.fontSize(11).font('Helvetica-Bold').fillColor((esNoContinua || esAnulada) ? '#b91c1c' : (esEspera ? '#d97706' : '#dc2626'))
       .text(reserva.codigo_recibo || reserva.codigo_reserva, boxReciboX, boxReciboY + 19, { width: boxReciboW, align: 'center' });
 
     // 4. Metadata
@@ -716,9 +716,11 @@ class ReservaCupoController {
     doc.rect(startX, sec2Y, pageWidth, 14).fill(topBarColor);
     let sec2Titulo = `2. DETALLE DEL CUPO RESERVADO (${reserva.periodo_nombre || 'GESTIÓN 2027'})`;
     if (esHermano) {
-      sec2Titulo = esEspera
-        ? `2. SOLICITUD EN LISTA DE ESPERA PRIORITARIA (${reserva.periodo_nombre || 'GESTIÓN 2027'})`
-        : `2. DETALLE DEL CUPO RESERVADO PARA HERMANO (${reserva.periodo_nombre || 'GESTIÓN 2027'})`;
+      sec2Titulo = esAnulada
+        ? `2. RESERVA DE HERMANO ANULADA / CUPO LIBERADO (${reserva.periodo_nombre || 'GESTIÓN 2027'})`
+        : esEspera
+          ? `2. SOLICITUD EN LISTA DE ESPERA PRIORITARIA (${reserva.periodo_nombre || 'GESTIÓN 2027'})`
+          : `2. DETALLE DEL CUPO RESERVADO PARA HERMANO (${reserva.periodo_nombre || 'GESTIÓN 2027'})`;
     } else if (esNoContinua) {
       sec2Titulo = `2. DECLARACIÓN DE NO CONTINUIDAD (${reserva.periodo_nombre || 'GESTIÓN 2027'})`;
     }
@@ -740,7 +742,7 @@ class ReservaCupoController {
 
       doc.font('Helvetica-Bold').fillColor(darkGray)
         .text('Grado Solicitado:', startX + 10, cont2Y + 19)
-        .font('Helvetica-Bold').fillColor(esEspera ? '#d97706' : '#16a34a').text(reserva.grado_solicitado_nombre || reserva.grado_destino_nombre, startX + 100, cont2Y + 19);
+        .font('Helvetica-Bold').fillColor(esAnulada ? '#b91c1c' : (esEspera ? '#d97706' : '#16a34a')).text(reserva.grado_solicitado_nombre || reserva.grado_destino_nombre, startX + 100, cont2Y + 19);
 
       doc.font('Helvetica-Bold').fillColor(darkGray)
         .text('Turno Solicitado:', startX + 280, cont2Y + 19)
@@ -748,10 +750,12 @@ class ReservaCupoController {
 
       doc.font('Helvetica-Bold').fillColor(darkGray)
         .text('Condición:', startX + 10, cont2Y + 31)
-        .font('Helvetica').fillColor(lightGray).text(
-          esEspera
-            ? `En Lista de Espera (Puesto #${reserva.posicion_espera || 1}) sujeta a liberación de cupos al cierre de plazo.`
-            : `Cupo confirmado directo con prioridad familiar por vacante nativa disponible.`,
+        .font('Helvetica').fillColor(esAnulada ? '#7f1d1d' : lightGray).text(
+          esAnulada
+            ? `Reserva anulada. El cupo fue liberado formalmente para disposición de la institución educativa.`
+            : esEspera
+              ? `En Lista de Espera (Puesto #${reserva.posicion_espera || 1}) sujeta a liberación de cupos al cierre de plazo.`
+              : `Cupo confirmado directo con prioridad familiar por vacante nativa disponible.`,
           startX + 100, cont2Y + 31
         );
 
@@ -832,7 +836,7 @@ class ReservaCupoController {
       console.error('Error QR:', qrErr);
     }
 
-    if (esHermano) {
+    if (esHermano && !esAnulada) {
       if (esEspera) {
         doc.rect(startX + 75, qrSectionY, pageWidth - 75, 55).fillAndStroke('#fffbeb', '#fcd34d');
         doc.fontSize(7).font('Helvetica-Bold').fillColor('#b45309')
@@ -938,6 +942,10 @@ class ReservaCupoController {
         usuario_id: req.user?.id || null
       });
 
+      CupoPreinscripcion.sincronizarTodos(resultado.periodo_academico_id).catch(err =>
+        console.warn('Advertencia al sincronizar cupos tras promover hermano:', err.message)
+      );
+
       res.json({
         success: true,
         message: `¡El hermano ${resultado.nombre_completo} ha sido promovido exitosamente a Cupo Confirmado (${resultado.codigo_reserva})!`,
@@ -968,6 +976,24 @@ class ReservaCupoController {
         usuario_id: usuarioId
       });
 
+      const reqInfo = RequestInfo.extract(req);
+      ActividadLog.create({
+        usuario_id: usuarioId,
+        accion: 'anulacion_hermano_admin',
+        modulo: 'reserva_cupo_hermano',
+        tabla_afectada: 'reserva_cupo_hermano',
+        registro_id: resultado.id,
+        datos_nuevos: { motivo },
+        ip_address: reqInfo.ip,
+        user_agent: reqInfo.userAgent,
+        resultado: 'exitoso',
+        mensaje: `Reserva de hermano ${resultado.nombre_completo} (${resultado.codigo_reserva}) anulada y cupo liberado por administración`
+      }).catch(err => console.error('Error log anulación hermano:', err));
+
+      CupoPreinscripcion.sincronizarTodos(resultado.periodo_academico_id).catch(err =>
+        console.warn('Advertencia al sincronizar cupos tras anulación de hermano:', err.message)
+      );
+
       res.json({
         success: true,
         message: `Reserva del hermanito ${resultado.nombre_completo} (${resultado.codigo_reserva}) anulada exitosamente. El cupo ha quedado libre.`,
@@ -996,6 +1022,10 @@ class ReservaCupoController {
         motivo: motivo || 'Registro duplicado o eliminado por administración',
         usuario_id: usuarioId
       });
+
+      CupoPreinscripcion.sincronizarTodos(resultado.periodo_academico_id).catch(err =>
+        console.warn('Advertencia al sincronizar cupos tras eliminación de hermano:', err.message)
+      );
 
       res.json({
         success: true,
@@ -1070,6 +1100,24 @@ class ReservaCupoController {
         motivo,
         usuario_id: usuarioId
       });
+
+      const reqInfo = RequestInfo.extract(req);
+      ActividadLog.create({
+        usuario_id: usuarioId,
+        accion: 'reactivacion_hermano_admin',
+        modulo: 'reserva_cupo_hermano',
+        tabla_afectada: 'reserva_cupo_hermano',
+        registro_id: resultado.id,
+        datos_nuevos: { motivo, nuevo_estado: resultado.estado },
+        ip_address: reqInfo.ip,
+        user_agent: reqInfo.userAgent,
+        resultado: 'exitoso',
+        mensaje: `Reserva de hermano ${resultado.nombre_completo} (${resultado.codigo_reserva}) reactivada en estado "${resultado.estado}"`
+      }).catch(err => console.error('Error log reactivación hermano:', err));
+
+      CupoPreinscripcion.sincronizarTodos(resultado.periodo_academico_id).catch(err =>
+        console.warn('Advertencia al sincronizar cupos tras reactivación de hermano:', err.message)
+      );
 
       res.json({
         success: true,

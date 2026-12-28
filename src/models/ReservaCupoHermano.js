@@ -866,6 +866,9 @@ class ReservaCupoHermano {
   static async anularReserva(id, { motivo = null, usuario_id = null } = {}) {
     const hermano = await this.obtenerPorId(id);
     if (!hermano) throw new Error('Reserva de hermano no encontrada');
+    if (hermano.estado === 'anulada' || hermano.estado === 'cancelada') {
+      throw new Error('Esta reserva de hermano ya se encuentra anulada y su cupo ya fue liberado');
+    }
 
     const obsActual = hermano.observaciones || '';
     const obsNueva = motivo ? `${obsActual} [Anulada por admin: ${motivo.trim()}]`.trim() : obsActual;
@@ -1030,6 +1033,9 @@ class ReservaCupoHermano {
   static async reactivarReserva(id, { motivo = null, usuario_id = null } = {}) {
     const hermano = await this.obtenerPorId(id);
     if (!hermano) throw new Error('Reserva de hermano no encontrada');
+    if (hermano.estado === 'confirmada' || hermano.estado === 'en_espera') {
+      throw new Error('La reserva de este hermano ya se encuentra activa');
+    }
 
     const disp = await this.consultarDisponibilidad({
       gradoId: hermano.grado_solicitado_id,
