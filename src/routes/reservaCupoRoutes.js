@@ -87,6 +87,12 @@ router.get('/admin/cupos-asegurados/estudiantes', authenticate, ReservaCupoContr
 router.get('/admin/exportar', authenticate, ReservaCupoController.exportarReservas);
 
 /**
+ * POST /api/reserva-cupo/admin/registrar
+ * Registra una reserva desde el panel administrativo con datos de tutor opcionales.
+ */
+router.post('/admin/registrar', authenticate, ReservaCupoController.registrarReservaAdmin);
+
+/**
  * PUT /api/reserva-cupo/admin/:id
  * Actualiza los datos de una reserva regular (estudiante, curso destino, turno, tutor, observaciones).
  */

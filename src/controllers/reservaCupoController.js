@@ -265,6 +265,168 @@ class ReservaCupoController {
   }
 
   /**
+   * ✅ REGISTRAR RESERVA DESDE PANEL ADMINISTRATIVO (Tutor opcional)
+   * POST /api/reserva-cupo/admin/registrar
+   * Autenticado
+   */
+  static async registrarReservaAdmin(req, res) {
+    try {
+      const {
+        estudiantes,
+        hermanos,
+        estudiante_id,
+        periodo_academico_id,
+        grado_actual_id,
+        grado_destino_id,
+        turno_destino_id,
+        tutor_nombre,
+        tutor_ci,
+        tutor_parentesco,
+        tutor_telefono,
+        observaciones,
+        notificar_whatsapp = true
+      } = req.body || {};
+
+      let listaEstudiantes = [];
+      if (Array.isArray(estudiantes) && estudiantes.length > 0) {
+        listaEstudiantes = estudiantes;
+      } else if (estudiante_id && grado_destino_id && turno_destino_id) {
+        listaEstudiantes = [{
+          estudiante_id,
+          grado_actual_id: grado_actual_id || null,
+          grado_destino_id,
+          turno_destino_id
+        }];
+      }
+
+      const listaHermanos = Array.isArray(hermanos) ? hermanos : [];
+
+      if (listaEstudiantes.length === 0 && listaHermanos.length === 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'Debe especificar al menos un estudiante regular o un hermano nuevo para registrar'
+        });
+      }
+
+      let periodoId = periodo_academico_id;
+      if (!periodoId) {
+        const periodo2027 = await ReservaCupo.obtenerPeriodoSiguiente();
+        periodoId = periodo2027?.id;
+      }
+
+      const faltaAlgunDatoTutor =
+        !tutor_nombre?.trim() ||
+        !tutor_ci?.trim() ||
+        !tutor_parentesco?.trim() ||
+        !tutor_telefono?.trim();
+
+      let tutorDb = null;
+      if (faltaAlgunDatoTutor) {
+        const estudianteReferenciaId =
+          listaEstudiantes[0]?.estudiante_id ||
+          listaHermanos[0]?.hermano_regular_id ||
+          null;
+        tutorDb = await ReservaCupo.obtenerTutorPrincipalEstudiante(estudianteReferenciaId);
+      }
+
+      const tutorNombreFinal =
+        (tutor_nombre && tutor_nombre.trim()) ||
+        (tutorDb?.tutor_nombre && tutorDb.tutor_nombre.trim()) ||
+        'Registro Administrativo';
+      const tutorCiFinal =
+        (tutor_ci && tutor_ci.trim()) ||
+        tutorDb?.tutor_ci ||
+        'S/N';
+      const tutorParentescoFinal =
+        (tutor_parentesco && tutor_parentesco.trim()) ||
+        tutorDb?.tutor_parentesco ||
+        'Administración';
+      const tutorTelefonoFinal =
+        (tutor_telefono && tutor_telefono.trim()) ||
+        tutorDb?.tutor_telefono ||
+        'S/N';
+
+      const observacionesFinal =
+        (observaciones && observaciones.trim()) ||
+        'Reserva registrada desde el Panel de Administración';
+
+      const resultado = await ReservaCupo.crearReservaMultiple({
+        estudiantes: listaEstudiantes,
+        hermanos: listaHermanos,
+        periodo_academico_id: periodoId,
+        tutor_nombre: tutorNombreFinal,
+        tutor_ci: tutorCiFinal,
+        tutor_parentesco: tutorParentescoFinal,
+        tutor_telefono: tutorTelefonoFinal,
+        observaciones: observacionesFinal
+      });
+
+      const reqInfo = RequestInfo.extract(req);
+      const totalRegistrados = (resultado.reservas?.length || 0) + (resultado.hermanos?.length || 0);
+      const codigosCreados = [
+        ...(resultado.reservas || []).map(r => r.codigo_reserva),
+        ...(resultado.hermanos || []).map(h => h.codigo_reserva)
+      ];
+
+      ActividadLog.create({
+        usuario_id: req.user?.id || null,
+        accion: 'reserva_cupo_admin_registrada',
+        modulo: 'reserva_cupo',
+        tabla_afectada: 'reserva_cupo',
+        registro_id: resultado.reservas[0]?.id || resultado.hermanos[0]?.id || null,
+        datos_nuevos: {
+          cantidad_regulares: resultado.cantidad_regulares,
+          cantidad_hermanos: resultado.cantidad_hermanos,
+          codigos: codigosCreados,
+          tutor_nombre: tutorNombreFinal,
+          tutor_telefono: tutorTelefonoFinal
+        },
+        ip_address: reqInfo.ip,
+        user_agent: reqInfo.userAgent,
+        resultado: 'exitoso',
+        mensaje: `Reserva administrativa para ${totalRegistrados} hijo(s) (${resultado.cantidad_regulares} regulares, ${resultado.cantidad_hermanos} hermanos)`
+      }).catch(err => console.error('Error log reserva admin:', err));
+
+      CupoPreinscripcion.sincronizarTodos(periodoId).catch(err =>
+        console.warn('Advertencia al sincronizar cupos tras registro admin:', err.message)
+      );
+
+      const telefonoSoloDigitos = tutorTelefonoFinal.replace(/\D/g, '');
+      if (notificar_whatsapp !== false && telefonoSoloDigitos.length >= 7) {
+        setImmediate(async () => {
+          try {
+            await whatsappService.notificarReservaCupoCreada({
+              reservas: resultado.reservas || [],
+              hermanos: resultado.hermanos || [],
+              tutor_nombre: tutorNombreFinal,
+              tutor_telefono: tutorTelefonoFinal
+            });
+          } catch (wsErr) {
+            console.error('❌ Error notificaciones WhatsApp reserva admin:', wsErr.message);
+          }
+        });
+      }
+
+      res.status(201).json({
+        success: true,
+        message: resultado.mensaje,
+        data: {
+          reservas: resultado.reservas,
+          hermanos: resultado.hermanos,
+          reserva_principal: resultado.reservas[0] || resultado.hermanos[0]
+        }
+      });
+
+    } catch (error) {
+      console.error('Error al registrar reserva admin:', error);
+      res.status(500).json({
+        success: false,
+        message: 'Error al registrar la reserva: ' + error.message
+      });
+    }
+  }
+
+  /**
    * 📄 CONSULTAR RESERVA POR CÓDIGO (REGULAR O HERMANO)
    * GET /api/reserva-cupo/consultar/:codigo
    */

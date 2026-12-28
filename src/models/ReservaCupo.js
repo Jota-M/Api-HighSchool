@@ -289,6 +289,27 @@ class ReservaCupo {
   }
 
   /**
+   * Obtiene los datos del tutor principal registrado para un estudiante en BD
+   */
+  static async obtenerTutorPrincipalEstudiante(estudianteId) {
+    if (!estudianteId) return null;
+    const res = await pool.query(`
+      SELECT
+        TRIM(CONCAT(pf.nombres, ' ', pf.apellido_paterno, ' ', COALESCE(pf.apellido_materno, ''))) as tutor_nombre,
+        NULLIF(TRIM(pf.ci), '') as tutor_ci,
+        NULLIF(TRIM(pf.parentesco), '') as tutor_parentesco,
+        COALESCE(NULLIF(TRIM(pf.celular), ''), NULLIF(TRIM(pf.telefono), '')) as tutor_telefono
+      FROM estudiante_tutor et
+      INNER JOIN padre_familia pf ON et.padre_familia_id = pf.id
+      WHERE et.estudiante_id = $1
+        AND pf.deleted_at IS NULL
+      ORDER BY et.es_tutor_principal DESC, et.prioridad_contacto ASC NULLS LAST, et.id ASC
+      LIMIT 1
+    `, [estudianteId]);
+    return res.rows[0] || null;
+  }
+
+  /**
    * Crea reserva para múltiples estudiantes y hermanos en una sola transacción
    */
   static async crearReservaMultiple(datos) {
