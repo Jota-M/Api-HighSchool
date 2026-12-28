@@ -261,7 +261,8 @@ class PDFGenerator {
     };
 
     this._checkPageBreak(HDR_H + minRowH * 2);
-    let y = _pintarHeader(doc.y);
+    let tableStartY = doc.y;
+    let y = _pintarHeader(tableStartY);
 
     rows.forEach((row, ri) => {
       // 1. Calcular dinámicamente la altura exacta para que ningún texto se sobreponga
@@ -279,8 +280,11 @@ class PDFGenerator {
 
       // Salto de página si no cabe la fila completa
       if (y + rowH > this._maxY) {
+        doc.rect(m, tableStartY, tableW, y - tableStartY)
+           .lineWidth(0.8).strokeColor('#CBD5E1').stroke();
         doc.addPage();
-        y = _pintarHeader(this._m);
+        tableStartY = this._m;
+        y = _pintarHeader(tableStartY);
       }
 
       // Fondo alternado
@@ -324,7 +328,7 @@ class PDFGenerator {
     });
 
     // Borde exterior
-    doc.rect(m, doc.y, tableW, y - doc.y)
+    doc.rect(m, tableStartY, tableW, y - tableStartY)
        .lineWidth(0.8).strokeColor('#CBD5E1').stroke();
 
     doc.y = y + 8;
@@ -336,22 +340,28 @@ class PDFGenerator {
   _drawFooters() {
     const doc   = this.doc;
     const pages = doc.bufferedPageRange();
-    const W     = this._W;
-    const H     = this._H;
     const m     = this._m;
 
-    for (let i = 0; i < pages.count; i++) {
+    for (let i = pages.start; i < pages.start + pages.count; i++) {
       doc.switchToPage(i);
 
-      const textY = H - 30;
+      const pageW = doc.page.width;
+      const pageH = doc.page.height;
+      const innerW = pageW - m * 2;
+      const prevBottomMargin = doc.page.margins.bottom;
+      doc.page.margins.bottom = 0;
+
+      const textY = pageH - 30;
       doc.font('Helvetica').fontSize(7).fillColor(GRIS)
          .text(
-           `Generado: ${formatearFecha(new Date(), 'largo')}  ·  ${institutionInfo.nombre}  ·  Pág. ${i + 1} / ${pages.count}`,
-           m, textY, { width: this._iW, align: 'center', lineBreak: false }
+           `Generado: ${formatearFecha(new Date(), 'largo')}  ·  ${institutionInfo.nombre}  ·  Pág. ${i - pages.start + 1} / ${pages.count}`,
+           m, textY, { width: innerW, align: 'center', lineBreak: false }
          );
 
-      doc.rect(0, H - 18, W, 4).fill(DORADO);
-      doc.rect(0, H - 14, W, 14).fill(AZUL);
+      doc.rect(0, pageH - 18, pageW, 4).fill(DORADO);
+      doc.rect(0, pageH - 14, pageW, 14).fill(AZUL);
+
+      doc.page.margins.bottom = prevBottomMargin;
     }
   }
 
