@@ -563,7 +563,7 @@ class PagoMensualidadPDFController {
         try {
             const codigoVerif = todosPagos[0]?.codigo_pago || '';
             if (codigoVerif) {
-                const frontendBaseUrl = process.env.FRONTEND_URL || 'https://uepclavozdecristo.site';
+                const frontendBaseUrl = process.env.FRONTEND_URL || 'https://ueplavozdecristo.site';
                 const urlVerificacion = `${frontendBaseUrl}/verificar-recibo/${codigoVerif}`;
                 const qrBuffer = await QRCode.toBuffer(urlVerificacion, {
                     width: 54,

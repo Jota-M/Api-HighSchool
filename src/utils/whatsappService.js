@@ -665,7 +665,7 @@ class WhatsAppService {
     }
 
     _obtenerBaseUrlRecibo() {
-        return process.env.PUBLIC_API_URL || process.env.CALLBACK_URL || 'https://api.uepclavozdecristo.site';
+        return process.env.PUBLIC_API_URL || process.env.CALLBACK_URL || 'https://api.ueplavozdecristo.site';
     }
 
     // ─── Mensaje de Confirmación de Reserva de Cupos (Múltiple o Individual) ───
@@ -856,7 +856,7 @@ class WhatsAppService {
         const nomTutor = tutor_nombre?.trim() || 'Padre/Madre/Tutor';
         const saludo = this._obtenerSaludoAleatorio(nomTutor);
         const avisoAntiReporte = this._obtenerDespedidaAntiReporte();
-        const frontUrl = process.env.FRONTEND_URL || 'https://uepclavozdecristo.site';
+        const frontUrl = process.env.FRONTEND_URL || 'https://ueplavozdecristo.site';
         const linkReserva = `${frontUrl}/reserva-cupo`;
 
         const lineas = [
@@ -928,7 +928,7 @@ class WhatsAppService {
         const nomTutor = tutor_nombre?.trim() || 'Padre/Madre/Tutor';
         const saludo = this._obtenerSaludoAleatorio(nomTutor);
         const avisoAntiReporte = this._obtenerDespedidaAntiReporte();
-        const frontUrl = process.env.FRONTEND_URL || 'https://uepclavozdecristo.site';
+        const frontUrl = process.env.FRONTEND_URL || 'https://ueplavozdecristo.site';
         const linkReserva = `${frontUrl}/reserva-cupo`;
 
         // Variaciones dinámicas de título para romper la firma hash de spam de Meta

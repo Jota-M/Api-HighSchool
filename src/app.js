@@ -111,7 +111,7 @@ app.use(morgan('dev'));
 // ------------------------------
 app.use((req, res, next) => {
   const origin = req.headers.origin;
-  const allowed = ['http://localhost:3001', 'http://localhost:3000', 'https://uepclavozdecristo.site', 'https://www.uepclavozdecristo.site'];
+  const allowed = ['http://localhost:3001', 'http://localhost:3000', 'https://ueplavozdecristo.site', 'https://www.ueplavozdecristo.site'];
 
   if (!origin || allowed.includes(origin) || origin.startsWith('chrome-extension://')) {
     res.header('Access-Control-Allow-Origin', origin || '*');

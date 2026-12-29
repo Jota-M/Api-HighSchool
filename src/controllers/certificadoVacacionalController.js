@@ -71,7 +71,7 @@ class CertificadoVacacionalController {
 
     } catch (error) {
       console.error('Error al generar certificado:', error);
-      
+
       if (!res.headersSent) {
         res.status(500).json({
           success: false,
@@ -201,7 +201,7 @@ class CertificadoVacacionalController {
       const estudiante = [inscripcion.nombres, inscripcion.apellido_paterno, inscripcion.apellido_materno]
         .filter(Boolean)
         .join(' ');
-      const frontendBaseUrl = process.env.FRONTEND_URL || 'https://uepclavozdecristo.site';
+      const frontendBaseUrl = process.env.FRONTEND_URL || 'https://ueplavozdecristo.site';
       const urlVerificacion = `${frontendBaseUrl}/verificar-certificado/${inscripcion.codigo_inscripcion}`;
 
       const caption = [
@@ -281,25 +281,25 @@ class CertificadoVacacionalController {
     // FONDO SUTIL
     // ==========================================
     doc.rect(0, 0, pageWidth, pageHeight)
-       .fillColor('#fafafa')
-       .fill();
+      .fillColor('#fafafa')
+      .fill();
 
     // ==========================================
     // MARCO AZUL Y AMARILLO ELEGANTE
     // ==========================================
     const margin = 25;
-    
+
     // Marco exterior azul
     doc.rect(margin, margin, pageWidth - (margin * 2), pageHeight - (margin * 2))
-       .lineWidth(6)
-       .strokeColor(azulPrimario)
-       .stroke();
+      .lineWidth(6)
+      .strokeColor(azulPrimario)
+      .stroke();
 
     // Marco interior amarillo
     doc.rect(margin + 10, margin + 10, pageWidth - (margin * 2) - 20, pageHeight - (margin * 2) - 20)
-       .lineWidth(2)
-       .strokeColor(amarillo)
-       .stroke();
+      .lineWidth(2)
+      .strokeColor(amarillo)
+      .stroke();
 
     // ==========================================
     // HEADER: LOGO + NOMBRE INSTITUCIÓN
@@ -311,17 +311,17 @@ class CertificadoVacacionalController {
       try {
         const logoSize = 65;
         const logoX = 65;
-        doc.image(logoPath, logoX, currentY, { 
-          width: logoSize, 
-          height: logoSize 
+        doc.image(logoPath, logoX, currentY, {
+          width: logoSize,
+          height: logoSize
         });
-        
+
         // Marco circular azul
         doc.save();
         doc.circle(logoX + logoSize / 2, currentY + logoSize / 2, logoSize / 2 + 5)
-           .lineWidth(2.5)
-           .strokeColor(azulPrimario)
-           .stroke();
+          .lineWidth(2.5)
+          .strokeColor(azulPrimario)
+          .stroke();
         doc.restore();
       } catch (error) {
         console.log('No se pudo cargar el logo');
@@ -330,51 +330,51 @@ class CertificadoVacacionalController {
 
     // Nombre de la institución en el centro
     doc.fontSize(10)
-       .fillColor(grisClaro)
-       .font('Helvetica')
-       .text('UNIDAD EDUCATIVA PARTICULAR', centerX - 200, currentY + 5, {
-         width: 400,
-         align: 'center',
-         characterSpacing: 2
-       });
+      .fillColor(grisClaro)
+      .font('Helvetica')
+      .text('UNIDAD EDUCATIVA PARTICULAR', centerX - 200, currentY + 5, {
+        width: 400,
+        align: 'center',
+        characterSpacing: 2
+      });
 
     doc.fontSize(24)
-       .fillColor(azulOscuro)
-       .font('Helvetica-Bold')
-       .text('LA VOZ DE CRISTO', centerX - 200, currentY + 22, {
-         width: 400,
-         align: 'center',
-         characterSpacing: 3
-       });
+      .fillColor(azulOscuro)
+      .font('Helvetica-Bold')
+      .text('LA VOZ DE CRISTO', centerX - 200, currentY + 22, {
+        width: 400,
+        align: 'center',
+        characterSpacing: 3
+      });
 
     doc.fontSize(8)
-       .fillColor(grisClaro)
-       .font('Helvetica')
-       .text('Potosí - Bolivia', centerX - 200, currentY + 52, {
-         width: 400,
-         align: 'center'
-       });
+      .fillColor(grisClaro)
+      .font('Helvetica')
+      .text('Potosí - Bolivia', centerX - 200, currentY + 52, {
+        width: 400,
+        align: 'center'
+      });
 
     currentY += 90;
 
     // Línea divisoria con degradado azul-amarillo
     doc.moveTo(150, currentY)
-       .lineTo(centerX - 30, currentY)
-       .lineWidth(2)
-       .strokeColor(azulPrimario)
-       .stroke();
-    
+      .lineTo(centerX - 30, currentY)
+      .lineWidth(2)
+      .strokeColor(azulPrimario)
+      .stroke();
+
     doc.moveTo(centerX - 30, currentY)
-       .lineTo(centerX + 30, currentY)
-       .lineWidth(2)
-       .strokeColor(amarillo)
-       .stroke();
-    
+      .lineTo(centerX + 30, currentY)
+      .lineWidth(2)
+      .strokeColor(amarillo)
+      .stroke();
+
     doc.moveTo(centerX + 30, currentY)
-       .lineTo(pageWidth - 150, currentY)
-       .lineWidth(2)
-       .strokeColor(azulPrimario)
-       .stroke();
+      .lineTo(pageWidth - 150, currentY)
+      .lineWidth(2)
+      .strokeColor(azulPrimario)
+      .stroke();
 
     currentY += 30;
 
@@ -384,36 +384,36 @@ class CertificadoVacacionalController {
     // Título principal con estilo cursivo simulado
     doc.save();
     doc.fontSize(52)
-       .fillColor(azulPrimario)
-       .font('Times-BoldItalic')
-       .text('Certificado', centerX - 300, currentY, {
-         width: 600,
-         align: 'center',
-         characterSpacing: 2
-       });
+      .fillColor(azulPrimario)
+      .font('Times-BoldItalic')
+      .text('Certificado', centerX - 300, currentY, {
+        width: 600,
+        align: 'center',
+        characterSpacing: 2
+      });
 
     // Efecto de sombra amarilla
     doc.opacity(0.3);
     doc.fontSize(52)
-       .fillColor(amarillo)
-       .font('Times-BoldItalic')
-       .text('Certificado', centerX - 297, currentY + 2, {
-         width: 600,
-         align: 'center',
-         characterSpacing: 2
-       });
+      .fillColor(amarillo)
+      .font('Times-BoldItalic')
+      .text('Certificado', centerX - 297, currentY + 2, {
+        width: 600,
+        align: 'center',
+        characterSpacing: 2
+      });
     doc.restore();
 
     currentY += 65;
 
     // Subtítulo
     doc.fontSize(11)
-       .fillColor(grisOscuro)
-       .font('Helvetica')
-       .text('Otorgado a:', centerX - 200, currentY, {
-         width: 400,
-         align: 'center'
-       });
+      .fillColor(grisOscuro)
+      .font('Helvetica')
+      .text('Otorgado a:', centerX - 200, currentY, {
+        width: 400,
+        align: 'center'
+      });
 
     currentY += 25;
 
@@ -425,104 +425,104 @@ class CertificadoVacacionalController {
     // Caja decorativa para el nombre con colores del colegio
     doc.save();
     doc.rect(120, currentY - 8, pageWidth - 240, 40)
-       .fillColor('#eff6ff') // Azul muy claro
-       .fill();
-    
+      .fillColor('#eff6ff') // Azul muy claro
+      .fill();
+
     // Borde azul-amarillo
     doc.rect(120, currentY - 8, pageWidth - 240, 40)
-       .lineWidth(2)
-       .strokeColor(azulPrimario)
-       .stroke();
-    
+      .lineWidth(2)
+      .strokeColor(azulPrimario)
+      .stroke();
+
     // Línea amarilla en la parte superior de la caja
     doc.moveTo(120, currentY - 8)
-       .lineTo(pageWidth - 120, currentY - 8)
-       .lineWidth(3)
-       .strokeColor(amarillo)
-       .stroke();
+      .lineTo(pageWidth - 120, currentY - 8)
+      .lineWidth(3)
+      .strokeColor(amarillo)
+      .stroke();
     doc.restore();
 
     doc.fontSize(24)
-       .fillColor(azulOscuro)
-       .font('Times-Bold')
-       .text(nombreCompleto.toUpperCase(), 130, currentY, {
-         width: pageWidth - 260,
-         align: 'center',
-         characterSpacing: 1.5
-       });
+      .fillColor(azulOscuro)
+      .font('Times-Bold')
+      .text(nombreCompleto.toUpperCase(), 130, currentY, {
+        width: pageWidth - 260,
+        align: 'center',
+        characterSpacing: 1.5
+      });
 
     currentY += 55;
 
     // ==========================================
     // DESCRIPCIÓN DEL CURSO
     // ==========================================
-    const fechaInicio = inscripcion.curso_fecha_inicio 
+    const fechaInicio = inscripcion.curso_fecha_inicio
       ? new Date(inscripcion.curso_fecha_inicio).toLocaleDateString('es-BO', {
-          day: 'numeric',
-          month: 'long',
-          year: 'numeric'
-        })
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric'
+      })
       : '';
-    const fechaFin = inscripcion.curso_fecha_fin 
+    const fechaFin = inscripcion.curso_fecha_fin
       ? new Date(inscripcion.curso_fecha_fin).toLocaleDateString('es-BO', {
-          day: 'numeric',
-          month: 'long',
-          year: 'numeric'
-        })
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric'
+      })
       : '';
 
     doc.fontSize(11)
-       .fillColor(grisOscuro)
-       .font('Helvetica')
-       .text('Por haber aprobado satisfactoriamente el curso:', 100, currentY, {
-         width: pageWidth - 200,
-         align: 'center'
-       });
+      .fillColor(grisOscuro)
+      .font('Helvetica')
+      .text('Por haber aprobado satisfactoriamente el curso:', 100, currentY, {
+        width: pageWidth - 200,
+        align: 'center'
+      });
 
     currentY += 25;
 
     // Nombre del curso destacado con colores del colegio
     doc.fontSize(17)
-       .fillColor(azulPrimario)
-       .font('Times-Bold')
-       .text(inscripcion.curso_nombre.toUpperCase(), 100, currentY, {
-         width: pageWidth - 200,
-         align: 'center',
-         characterSpacing: 2
-       });
+      .fillColor(azulPrimario)
+      .font('Times-Bold')
+      .text(inscripcion.curso_nombre.toUpperCase(), 100, currentY, {
+        width: pageWidth - 200,
+        align: 'center',
+        characterSpacing: 2
+      });
 
     currentY += 28;
 
     // Periodo y fechas
     if (inscripcion.periodo_nombre) {
       doc.fontSize(10)
-         .fillColor(grisOscuro)
-         .font('Helvetica')
-         .text(`Periodo: ${inscripcion.periodo_nombre}`, 100, currentY, {
-           width: pageWidth - 200,
-           align: 'center'
-         });
+        .fillColor(grisOscuro)
+        .font('Helvetica')
+        .text(`Periodo: ${inscripcion.periodo_nombre}`, 100, currentY, {
+          width: pageWidth - 200,
+          align: 'center'
+        });
       currentY += 18;
     }
 
     if (fechaInicio && fechaFin) {
       doc.fontSize(9)
-         .fillColor(grisClaro)
-         .font('Helvetica-Oblique')
-         .text(`Del ${fechaInicio} al ${fechaFin}`, 100, currentY, {
-           width: pageWidth - 200,
-           align: 'center'
-         });
+        .fillColor(grisClaro)
+        .font('Helvetica-Oblique')
+        .text(`Del ${fechaInicio} al ${fechaFin}`, 100, currentY, {
+          width: pageWidth - 200,
+          align: 'center'
+        });
       currentY += 15;
     }
 
     doc.fontSize(9)
-       .fillColor(grisOscuro)
-       .font('Helvetica')
-       .text('Cumpliendo con todos los requisitos académicos establecidos por la institución.', 100, currentY, {
-         width: pageWidth - 200,
-         align: 'center'
-       });
+      .fillColor(grisOscuro)
+      .font('Helvetica')
+      .text('Cumpliendo con todos los requisitos académicos establecidos por la institución.', 100, currentY, {
+        width: pageWidth - 200,
+        align: 'center'
+      });
 
     // ==========================================
     // FECHA Y LUGAR
@@ -536,12 +536,12 @@ class CertificadoVacacionalController {
     const fechaY = pageHeight - 130;
 
     doc.fontSize(10)
-       .fillColor(grisOscuro)
-       .font('Helvetica-Oblique')
-       .text(`Potosí, ${fechaEmision}`, centerX - 200, fechaY, {
-         width: 400,
-         align: 'center'
-       });
+      .fillColor(grisOscuro)
+      .font('Helvetica-Oblique')
+      .text(`Potosí, ${fechaEmision}`, centerX - 200, fechaY, {
+        width: 400,
+        align: 'center'
+      });
 
     // ==========================================
     // FIRMAS CON COLORES DEL COLEGIO
@@ -550,48 +550,48 @@ class CertificadoVacacionalController {
     const espaciadoFirmas = 200;
 
     const firmas = [
-      { 
-        titulo: 'DIRECTORA', 
-        nombre: 'Lic. Natalia Valencia Vargas', 
-        x: centerX - espaciadoFirmas 
+      {
+        titulo: 'DIRECTORA',
+        nombre: 'Lic. Natalia Valencia Vargas',
+        x: centerX - espaciadoFirmas
       },
-      { 
-        titulo: 'ADMINISTRADOR', 
-        nombre: 'Ing. Oswaldo Bohorquez', 
-        x: centerX 
+      {
+        titulo: 'ADMINISTRADOR',
+        nombre: 'Ing. Oswaldo Bohorquez',
+        x: centerX
       },
-      { 
-        titulo: 'PASTOR', 
-        nombre: 'Ivan Mamani', 
-        x: centerX + espaciadoFirmas 
+      {
+        titulo: 'PASTOR',
+        nombre: 'Ivan Mamani',
+        x: centerX + espaciadoFirmas
       }
     ];
 
     firmas.forEach(firma => {
       // Línea de firma azul
       doc.moveTo(firma.x - 70, firmasY)
-         .lineTo(firma.x + 70, firmasY)
-         .lineWidth(1.5)
-         .strokeColor(azulPrimario)
-         .stroke();
+        .lineTo(firma.x + 70, firmasY)
+        .lineWidth(1.5)
+        .strokeColor(azulPrimario)
+        .stroke();
 
       // Nombre
       doc.fontSize(9)
-         .fillColor(azulOscuro)
-         .font('Helvetica-Bold')
-         .text(firma.nombre, firma.x - 90, firmasY + 8, {
-           width: 180,
-           align: 'center'
-         });
+        .fillColor(azulOscuro)
+        .font('Helvetica-Bold')
+        .text(firma.nombre, firma.x - 90, firmasY + 8, {
+          width: 180,
+          align: 'center'
+        });
 
       // Cargo en amarillo
       doc.fontSize(7)
-         .fillColor(amarilloOscuro)
-         .font('Helvetica')
-         .text(firma.titulo, firma.x - 90, firmasY + 21, {
-           width: 180,
-           align: 'center'
-         });
+        .fillColor(amarilloOscuro)
+        .font('Helvetica')
+        .text(firma.titulo, firma.x - 90, firmasY + 21, {
+          width: 180,
+          align: 'center'
+        });
     });
 
     // ==========================================
@@ -601,17 +601,17 @@ class CertificadoVacacionalController {
 
     // Código a la izquierda
     doc.fontSize(7)
-       .fillColor(grisClaro)
-       .font('Helvetica')
-       .text(`Código: ${inscripcion.codigo_inscripcion}`, 50, footerY, {
-         width: 250,
-         align: 'left'
-       });
+      .fillColor(grisClaro)
+      .font('Helvetica')
+      .text(`Código: ${inscripcion.codigo_inscripcion}`, 50, footerY, {
+        width: 250,
+        align: 'left'
+      });
 
     // QR a la derecha con marco azul-amarillo
     try {
-      const urlVerificacion = `${process.env.FRONTEND_URL || 'https://uepclavozdecristo.site'}/verificar-certificado/${inscripcion.codigo_inscripcion}`;
-      
+      const urlVerificacion = `${process.env.FRONTEND_URL || 'https://ueplavozdecristo.site'}/verificar-certificado/${inscripcion.codigo_inscripcion}`;
+
       const qrBuffer = await QRCode.toBuffer(urlVerificacion, {
         width: 50,
         margin: 1,
@@ -627,23 +627,23 @@ class CertificadoVacacionalController {
       // Marco azul para QR
       doc.save();
       doc.rect(qrX - 4, qrY - 4, 58, 58)
-         .lineWidth(2)
-         .strokeColor(azulPrimario)
-         .stroke();
-      
+        .lineWidth(2)
+        .strokeColor(azulPrimario)
+        .stroke();
+
       // Detalle amarillo en esquinas
       doc.rect(qrX - 4, qrY - 4, 10, 10)
-         .fillColor(amarillo)
-         .fill();
+        .fillColor(amarillo)
+        .fill();
       doc.rect(qrX + 48, qrY - 4, 10, 10)
-         .fillColor(amarillo)
-         .fill();
+        .fillColor(amarillo)
+        .fill();
       doc.rect(qrX - 4, qrY + 48, 10, 10)
-         .fillColor(amarillo)
-         .fill();
+        .fillColor(amarillo)
+        .fill();
       doc.rect(qrX + 48, qrY + 48, 10, 10)
-         .fillColor(amarillo)
-         .fill();
+        .fillColor(amarillo)
+        .fill();
       doc.restore();
 
       doc.image(qrBuffer, qrX, qrY, {
@@ -652,12 +652,12 @@ class CertificadoVacacionalController {
       });
 
       doc.fontSize(6)
-         .fillColor(grisClaro)
-         .font('Helvetica')
-         .text('Verificar', qrX - 4, qrY + 53, {
-           width: 58,
-           align: 'center'
-         });
+        .fillColor(grisClaro)
+        .font('Helvetica')
+        .text('Verificar', qrX - 4, qrY + 53, {
+          width: 58,
+          align: 'center'
+        });
     } catch (qrError) {
       console.error('Error generando QR:', qrError);
     }
