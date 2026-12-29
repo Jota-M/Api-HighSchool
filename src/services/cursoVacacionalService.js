@@ -1,6 +1,6 @@
 // services/cursoVacacionalService.js
 import { pool } from '../db/pool.js';
-import { PeriodoVacacional, CursoVacacional, PagoVacacional, InscripcionVacacional } from '../models/CursoVacacional.js';
+import { PaqueteVacacional, PeriodoVacacional, CursoVacacional, PagoVacacional, InscripcionVacacional } from '../models/CursoVacacional.js';
 import { inhabilitarQR } from './sipService.js';
 import whatsappService from '../utils/whatsappService.js';
 import InscripcionVacacionalPDFController from '../controllers/inscripcionVacacionalPDFController.js';
@@ -53,6 +53,171 @@ function haySolapamientoHorario(cursoA, cursoB) {
 function normalizarMonto(valor) {
   const numero = Number(valor);
   return Number.isFinite(numero) ? Number(numero.toFixed(2)) : null;
+}
+
+/**
+ * Función pura que calcula la mejor tarifa aplicable para una selección de cursos,
+ * considerando reglas de paquete fijo y tarifas por volumen acumulativas en el periodo.
+ */
+export function calcularCotizacion({ cursosLista = [], reglas = [], cursosPrevios = 0 }) {
+  const cursosNuevos = cursosLista.length;
+  const previos = Math.max(0, parseInt(cursosPrevios, 10) || 0);
+  const totalAcumulado = previos + cursosNuevos;
+  const precioOriginal = Number(
+    cursosLista.reduce((acc, c) => acc + Number(c.costo || 0), 0).toFixed(2)
+  );
+
+  // 1. Reglas 'precio_unitario_desde' aplicables (por total acumulado)
+  let candidataVolumen = null;
+  if (cursosNuevos > 0) {
+    const reglasVolumen = reglas
+      .filter(
+        (r) =>
+          r.activo !== false &&
+          r.tipo_regla === 'precio_unitario_desde' &&
+          totalAcumulado >= Number(r.cantidad_cursos)
+      )
+      .map((r) => ({
+        regla: r,
+        monto: Number((Number(r.precio) * cursosNuevos).toFixed(2)),
+      }))
+      .filter((item) => item.monto <= precioOriginal)
+      .sort((a, b) => {
+        if (a.monto !== b.monto) return a.monto - b.monto;
+        return Number(b.regla.cantidad_cursos) - Number(a.regla.cantidad_cursos);
+      });
+
+    if (reglasVolumen.length > 0) {
+      candidataVolumen = reglasVolumen[0];
+    }
+  }
+
+  // 2. Reglas 'paquete_fijo' aplicables (por cantidad exacta de cursos nuevos)
+  let candidataPaqueteFijo = null;
+  if (cursosNuevos > 0) {
+    const reglasFijas = reglas
+      .filter(
+        (r) =>
+          r.activo !== false &&
+          (r.tipo_regla === 'paquete_fijo' || !r.tipo_regla) &&
+          Number(r.cantidad_cursos) === cursosNuevos
+      )
+      .map((r) => ({
+        regla: r,
+        monto: Number(Number(r.precio).toFixed(2)),
+      }))
+      .sort((a, b) => a.monto - b.monto);
+
+    if (reglasFijas.length > 0) {
+      candidataPaqueteFijo = reglasFijas[0];
+    }
+  }
+
+  // 3. Elegir la mejor tarifa (menor monto; empate favorece precio_unitario_desde)
+  let elegida = null;
+  if (candidataVolumen && candidataPaqueteFijo) {
+    elegida =
+      candidataVolumen.monto <= candidataPaqueteFijo.monto
+        ? candidataVolumen
+        : candidataPaqueteFijo;
+  } else {
+    elegida = candidataVolumen || candidataPaqueteFijo;
+  }
+
+  const montoFinal = elegida ? elegida.monto : precioOriginal;
+  const reglaAplicada = elegida
+    ? {
+        id: elegida.regla.id,
+        nombre: elegida.regla.nombre,
+        tipo_regla: elegida.regla.tipo_regla || 'paquete_fijo',
+        cantidad_cursos: Number(elegida.regla.cantidad_cursos),
+        precio: Number(elegida.regla.precio),
+        descripcion: elegida.regla.descripcion || null,
+      }
+    : null;
+
+  const ahorro = Number(Math.max(0, precioOriginal - montoFinal).toFixed(2));
+  const porcentaje_ahorro =
+    precioOriginal > 0 ? Math.round((ahorro / precioOriginal) * 100) : 0;
+  const precio_unitario_efectivo =
+    cursosNuevos > 0 ? Number((montoFinal / cursosNuevos).toFixed(2)) : 0;
+  const aplico_acumulativo = Boolean(
+    reglaAplicada &&
+      reglaAplicada.tipo_regla === 'precio_unitario_desde' &&
+      previos > 0 &&
+      cursosNuevos < reglaAplicada.cantidad_cursos
+  );
+
+  // 4. Siguiente nivel de descuento (banner motivacional)
+  const candidatosSiguiente = [];
+
+  for (const r of reglas) {
+    if (r.activo === false) continue;
+    const cantidad = Number(r.cantidad_cursos);
+    const precio = Number(r.precio);
+
+    if (r.tipo_regla === 'precio_unitario_desde') {
+      if (cantidad > totalAcumulado) {
+        if (cursosNuevos === 0 || precio < precio_unitario_efectivo) {
+          candidatosSiguiente.push({
+            id: r.id,
+            nombre: r.nombre,
+            tipo_regla: 'precio_unitario_desde',
+            cantidad_cursos: cantidad,
+            faltan_cursos: cantidad - totalAcumulado,
+            precio_objetivo: precio,
+            precio_unitario_objetivo: precio,
+          });
+        }
+      }
+    }
+  }
+
+  for (const r of reglas) {
+    if (r.activo === false) continue;
+    if (r.tipo_regla && r.tipo_regla !== 'paquete_fijo') continue;
+    const cantidad = Number(r.cantidad_cursos);
+    const precio = Number(r.precio);
+    if (cantidad <= cursosNuevos) continue;
+
+    const unitarioPaquete = cantidad > 0 ? precio / cantidad : precio;
+    const yaSuperadoPorVolumen =
+      reglaAplicada?.tipo_regla === 'precio_unitario_desde' &&
+      reglaAplicada.precio <= unitarioPaquete;
+
+    if (!yaSuperadoPorVolumen) {
+      candidatosSiguiente.push({
+        id: r.id,
+        nombre: r.nombre,
+        tipo_regla: 'paquete_fijo',
+        cantidad_cursos: cantidad,
+        faltan_cursos: cantidad - cursosNuevos,
+        precio_objetivo: precio,
+        precio_unitario_objetivo: Number(unitarioPaquete.toFixed(2)),
+      });
+    }
+  }
+
+  candidatosSiguiente.sort((a, b) => {
+    if (a.faltan_cursos !== b.faltan_cursos) return a.faltan_cursos - b.faltan_cursos;
+    return a.precio_unitario_objetivo - b.precio_unitario_objetivo;
+  });
+
+  const siguiente_nivel = candidatosSiguiente[0] || null;
+
+  return {
+    cursos_previos: previos,
+    cursos_nuevos: cursosNuevos,
+    total_acumulado: totalAcumulado,
+    precio_original: precioOriginal,
+    monto_final: montoFinal,
+    precio_unitario_efectivo,
+    ahorro,
+    porcentaje_ahorro,
+    regla_aplicada: reglaAplicada,
+    siguiente_nivel,
+    aplico_acumulativo,
+  };
 }
 
 class CursoVacacionalService {
@@ -149,19 +314,20 @@ class CursoVacacionalService {
   /**
    * Verificar si un estudiante ya está inscrito en un curso
    */
-  static async verificarInscripcionDuplicada(curso_id, ci) {
-    if (!ci) return { duplicada: false };
+  static async verificarInscripcionDuplicada(curso_id, ci, client = null) {
+    if (!ci || !String(ci).trim()) return { duplicada: false };
+    const conn = client || pool;
 
     const query = `
       SELECT id, codigo_inscripcion, estado
       FROM inscripcion_vacacional
       WHERE curso_vacacional_id = $1 
-        AND ci = $2 
+        AND UPPER(TRIM(ci)) = UPPER(TRIM($2))
         AND estado NOT IN ('rechazado', 'retirado', 'expirado')
         AND deleted_at IS NULL
     `;
 
-    const result = await pool.query(query, [curso_id, ci]);
+    const result = await conn.query(query, [curso_id, String(ci).trim()]);
 
     if (result.rows.length > 0) {
       return {
@@ -171,6 +337,84 @@ class CursoVacacionalService {
     }
 
     return { duplicada: false };
+  }
+
+  /**
+   * Método estático delegando al calculador puro de cotización
+   */
+  static calcularCotizacion(params) {
+    return calcularCotizacion(params);
+  }
+
+  /**
+   * Cotiza una selección de cursos consultando reglas y cursos previos pagados del estudiante en el periodo
+   */
+  static async cotizarInscripcion({
+    cursosIds = [],
+    periodo_vacacional_id = null,
+    ci = null,
+    cursosLista = null,
+    client = null,
+  }) {
+    const conn = client || pool;
+    let cursosResueltos = cursosLista;
+
+    if (!cursosResueltos) {
+      const idsLimpios = [...new Set(
+        (Array.isArray(cursosIds) ? cursosIds : [])
+          .map((id) => parseInt(id, 10))
+          .filter((id) => !isNaN(id) && id > 0)
+      )];
+
+      if (idsLimpios.length > 0) {
+        const res = await conn.query(
+          `SELECT id, periodo_vacacional_id, nombre, costo, activo
+           FROM curso_vacacional
+           WHERE id = ANY($1::int[]) AND deleted_at IS NULL`,
+          [idsLimpios]
+        );
+        cursosResueltos = res.rows;
+      } else {
+        cursosResueltos = [];
+      }
+    }
+
+    const periodosUnicos = [...new Set(cursosResueltos.map((c) => c.periodo_vacacional_id))];
+    if (periodosUnicos.length > 1) {
+      const err = new Error('Todos los cursos seleccionados deben pertenecer al mismo periodo vacacional');
+      err.status = 400;
+      throw err;
+    }
+
+    const periodoId = periodo_vacacional_id
+      ? parseInt(periodo_vacacional_id, 10)
+      : periodosUnicos[0] || null;
+
+    if (
+      periodo_vacacional_id &&
+      periodosUnicos.length === 1 &&
+      periodosUnicos[0] !== parseInt(periodo_vacacional_id, 10)
+    ) {
+      const err = new Error('Los cursos seleccionados no pertenecen al periodo indicado');
+      err.status = 400;
+      throw err;
+    }
+
+    const reglas = periodoId
+      ? await PaqueteVacacional.findByPeriodo(periodoId, conn)
+      : [];
+    const cursosPrevios = periodoId
+      ? await InscripcionVacacional.contarCursosPagadosEnPeriodo(periodoId, ci, conn)
+      : 0;
+
+    return {
+      periodo_vacacional_id: periodoId,
+      ...calcularCotizacion({
+        cursosLista: cursosResueltos,
+        reglas,
+        cursosPrevios,
+      }),
+    };
   }
 
   /**
@@ -344,8 +588,9 @@ class CursoVacacionalService {
   /**
    * Verificar conflictos de horario al inscribirse
    */
-  static async verificarConflictoHorario(curso_id, ci) {
-    if (!ci) return { conflicto: false };
+  static async verificarConflictoHorario(curso_id, ci, client = null) {
+    if (!ci || !String(ci).trim()) return { conflicto: false };
+    const conn = client || pool;
 
     const query = `
       SELECT 
@@ -358,20 +603,26 @@ class CursoVacacionalService {
         cv.fecha_fin
       FROM inscripcion_vacacional iv
       INNER JOIN curso_vacacional cv ON iv.curso_vacacional_id = cv.id
-      WHERE iv.ci = $1 
+      WHERE UPPER(TRIM(iv.ci)) = UPPER(TRIM($1))
         AND iv.estado IN ('pago_verificado', 'activo')
         AND iv.deleted_at IS NULL
         AND cv.id != $2
         AND cv.deleted_at IS NULL
     `;
 
-    const result = await pool.query(query, [ci, curso_id]);
+    const result = await conn.query(query, [String(ci).trim(), curso_id]);
 
     if (result.rows.length === 0) {
       return { conflicto: false };
     }
 
-    const cursoNuevo = await CursoVacacional.findById(curso_id);
+    const cursoNuevoRes = await conn.query(
+      `SELECT id, nombre, dias_semana, hora_inicio, hora_fin, fecha_inicio, fecha_fin
+       FROM curso_vacacional
+       WHERE id = $1 AND deleted_at IS NULL`,
+      [curso_id]
+    );
+    const cursoNuevo = cursoNuevoRes.rows[0];
 
     for (const cursoExistente of result.rows) {
       const cruce = haySolapamientoHorario(cursoNuevo, cursoExistente);

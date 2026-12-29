@@ -18,12 +18,13 @@ class CursoVacacionalController {
   static async listarPaquetes(req, res) {
     try {
       const esPublico = req.path.startsWith('/publico');
-      const { search, activo, periodo_vacacional_id } = req.query;
+      const { search, activo, periodo_vacacional_id, tipo_regla } = req.query;
 
       const paquetes = await PaqueteVacacional.findAll({
         soloActivos: esPublico,
         search,
         periodo_vacacional_id: periodo_vacacional_id ? parseInt(periodo_vacacional_id, 10) : undefined,
+        tipo_regla: tipo_regla || undefined,
         activo: activo === 'true' ? true : activo === 'false' ? false : undefined,
       });
 
@@ -70,7 +71,15 @@ class CursoVacacionalController {
 
   static async crearPaquete(req, res) {
     try {
-      const { periodo_vacacional_id, nombre, cantidad_cursos, precio, descripcion, activo } = req.body;
+      const {
+        periodo_vacacional_id,
+        nombre,
+        tipo_regla = 'paquete_fijo',
+        cantidad_cursos,
+        precio,
+        descripcion,
+        activo,
+      } = req.body;
 
       if (!periodo_vacacional_id) {
         return res.status(400).json({
@@ -90,7 +99,15 @@ class CursoVacacionalController {
       if (!nombre || !nombre.trim()) {
         return res.status(400).json({
           success: false,
-          message: 'El nombre del paquete es obligatorio'
+          message: 'El nombre del paquete o tarifa es obligatorio'
+        });
+      }
+
+      const tiposValidos = ['paquete_fijo', 'precio_unitario_desde'];
+      if (!tiposValidos.includes(tipo_regla)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Tipo de regla inválido (paquete_fijo / precio_unitario_desde)'
         });
       }
 
@@ -113,11 +130,17 @@ class CursoVacacionalController {
       const paquete = await PaqueteVacacional.create({
         periodo_vacacional_id,
         nombre,
+        tipo_regla,
         cantidad_cursos: cantidad,
         precio: precioNum,
         descripcion,
         activo
       });
+
+      const detalleRegla =
+        paquete.tipo_regla === 'precio_unitario_desde'
+          ? `Desde ${paquete.cantidad_cursos} cursos - Bs. ${paquete.precio}/curso`
+          : `${paquete.cantidad_cursos} cursos - Bs. ${paquete.precio}`;
 
       const reqInfo = RequestInfo.extract(req);
       await ActividadLog.create({
@@ -130,7 +153,7 @@ class CursoVacacionalController {
         ip_address: reqInfo.ip,
         user_agent: reqInfo.userAgent,
         resultado: 'exitoso',
-        mensaje: `Paquete vacacional creado: ${paquete.nombre} (${paquete.cantidad_cursos} cursos - Bs. ${paquete.precio})`
+        mensaje: `Regla de tarifa vacacional creada: ${paquete.nombre} (${detalleRegla})`
       });
 
       res.status(201).json({
@@ -150,7 +173,15 @@ class CursoVacacionalController {
   static async actualizarPaquete(req, res) {
     try {
       const { id } = req.params;
-      const { periodo_vacacional_id, nombre, cantidad_cursos, precio, descripcion, activo } = req.body;
+      const {
+        periodo_vacacional_id,
+        nombre,
+        tipo_regla,
+        cantidad_cursos,
+        precio,
+        descripcion,
+        activo,
+      } = req.body;
 
       const paqueteExistente = await PaqueteVacacional.findById(id, { incluirInactivos: true });
       if (!paqueteExistente) {
@@ -177,6 +208,13 @@ class CursoVacacionalController {
         });
       }
 
+      if (tipo_regla !== undefined && !['paquete_fijo', 'precio_unitario_desde'].includes(tipo_regla)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Tipo de regla inválido (paquete_fijo / precio_unitario_desde)'
+        });
+      }
+
       if (cantidad_cursos !== undefined) {
         const cantidad = parseInt(cantidad_cursos, 10);
         if (isNaN(cantidad) || cantidad <= 0) {
@@ -200,11 +238,17 @@ class CursoVacacionalController {
       const paqueteActualizado = await PaqueteVacacional.update(id, {
         periodo_vacacional_id,
         nombre,
+        tipo_regla,
         cantidad_cursos,
         precio,
-        descripcion: descripcion !== undefined ? descripcion : paqueteExistente.descripcion,
+        descripcion,
         activo
       });
+
+      const detalleRegla =
+        paqueteActualizado.tipo_regla === 'precio_unitario_desde'
+          ? `Desde ${paqueteActualizado.cantidad_cursos} cursos - Bs. ${paqueteActualizado.precio}/curso`
+          : `${paqueteActualizado.cantidad_cursos} cursos - Bs. ${paqueteActualizado.precio}`;
 
       const reqInfo = RequestInfo.extract(req);
       await ActividadLog.create({
@@ -218,7 +262,7 @@ class CursoVacacionalController {
         ip_address: reqInfo.ip,
         user_agent: reqInfo.userAgent,
         resultado: 'exitoso',
-        mensaje: `Paquete vacacional actualizado: ${paqueteActualizado.nombre}`
+        mensaje: `Regla de tarifa vacacional actualizada: ${paqueteActualizado.nombre} (${detalleRegla})`
       });
 
       res.json({
@@ -854,7 +898,59 @@ class CursoVacacionalController {
   }
 
   // ==========================================
-  // INSCRIPCIONES CON PAQUETES (SIP QR + EFECTIVO)
+  // COTIZACIÓN DINÁMICA (PÚBLICO Y ADMIN)
+  // ==========================================
+
+  static async cotizar(req, res) {
+    try {
+      const { cursos = [], periodo_vacacional_id, ci } = req.body || {};
+
+      if (!Array.isArray(cursos)) {
+        return res.status(400).json({
+          success: false,
+          message: 'El campo "cursos" debe ser un arreglo de IDs'
+        });
+      }
+
+      const cursosIds = [
+        ...new Set(
+          cursos
+            .map((id) => parseInt(id, 10))
+            .filter((id) => !isNaN(id) && id > 0)
+        ),
+      ];
+
+      if (cursosIds.length !== cursos.length) {
+        return res.status(400).json({
+          success: false,
+          message: 'Los cursos enviados contienen duplicados o IDs inválidos'
+        });
+      }
+
+      const cotizacion = await CursoVacacionalService.cotizarInscripcion({
+        cursosIds,
+        periodo_vacacional_id: periodo_vacacional_id
+          ? parseInt(periodo_vacacional_id, 10)
+          : null,
+        ci: ci ? String(ci).trim() : null,
+      });
+
+      res.json({
+        success: true,
+        data: cotizacion,
+      });
+    } catch (error) {
+      const status = error.status || 500;
+      console.error('Error al cotizar inscripción vacacional:', error);
+      res.status(status).json({
+        success: false,
+        message: error.message || 'Error al cotizar inscripción',
+      });
+    }
+  }
+
+  // ==========================================
+  // INSCRIPCIONES CON CARRITO LIBRE Y TARIFAS DINÁMICAS (SIP QR + EFECTIVO)
   // ==========================================
 
   static async inscribir(req, res) {
@@ -877,7 +973,6 @@ class CursoVacacionalController {
       }
 
       const {
-        paquete_id,
         nombres, apellido_paterno, apellido_materno,
         fecha_nacimiento, ci, genero, telefono, email, nombre_tutor,
         ci_tutor, telefono_tutor, parentesco_tutor,
@@ -894,7 +989,7 @@ class CursoVacacionalController {
         });
       }
 
-      const cursosUnicos = [...new Set(cursos.map((id) => parseInt(id, 10)).filter((id) => !isNaN(id)))];
+      const cursosUnicos = [...new Set(cursos.map((id) => parseInt(id, 10)).filter((id) => !isNaN(id) && id > 0))];
       if (cursosUnicos.length !== cursos.length) {
         await client.query('ROLLBACK');
         return res.status(400).json({
@@ -931,31 +1026,11 @@ class CursoVacacionalController {
         });
       }
 
-      // Validar paquete si se proporcionó
-      let paqueteSeleccionado = null;
-      if (paquete_id) {
-        paqueteSeleccionado = await PaqueteVacacional.findById(paquete_id);
-        if (!paqueteSeleccionado) {
-          await client.query('ROLLBACK');
-          return res.status(404).json({
-            success: false,
-            message: 'Paquete no encontrado'
-          });
-        }
-
-        if (cursosUnicos.length !== paqueteSeleccionado.cantidad_cursos) {
-          await client.query('ROLLBACK');
-          return res.status(400).json({
-            success: false,
-            message: `El paquete requiere exactamente ${paqueteSeleccionado.cantidad_cursos} cursos`
-          });
-        }
-      }
-
       // Ordenar IDs para lockear en orden determinístico y evitar deadlocks
       const cursosOrdenados = [...cursosUnicos].sort((a, b) => a - b);
       const cursosValidados = [];
       const periodosValidados = new Set();
+      let periodoIdComun = null;
 
       for (const curso_id of cursosOrdenados) {
         const curso = await CursoVacacional.findByIdForUpdate(curso_id, client);
@@ -975,14 +1050,13 @@ class CursoVacacionalController {
           });
         }
 
-        if (
-          paqueteSeleccionado?.periodo_vacacional_id &&
-          curso.periodo_vacacional_id !== paqueteSeleccionado.periodo_vacacional_id
-        ) {
+        if (periodoIdComun === null) {
+          periodoIdComun = curso.periodo_vacacional_id;
+        } else if (curso.periodo_vacacional_id !== periodoIdComun) {
           await client.query('ROLLBACK');
           return res.status(400).json({
             success: false,
-            message: `El curso "${curso.nombre}" no pertenece al periodo del paquete seleccionado`
+            message: 'Todos los cursos seleccionados deben pertenecer al mismo periodo vacacional'
           });
         }
 
@@ -1006,8 +1080,8 @@ class CursoVacacionalController {
           });
         }
 
-        if (ci) {
-          const dup = await CursoVacacionalService.verificarInscripcionDuplicada(curso_id, ci);
+        if (ci && String(ci).trim()) {
+          const dup = await CursoVacacionalService.verificarInscripcionDuplicada(curso_id, ci, client);
           if (dup.duplicada) {
             await client.query('ROLLBACK');
             return res.status(409).json({
@@ -1016,7 +1090,7 @@ class CursoVacacionalController {
             });
           }
 
-          const conflicto = await CursoVacacionalService.verificarConflictoHorario(curso_id, ci);
+          const conflicto = await CursoVacacionalService.verificarConflictoHorario(curso_id, ci, client);
           if (conflicto.conflicto) {
             await client.query('ROLLBACK');
             return res.status(409).json({
@@ -1040,10 +1114,16 @@ class CursoVacacionalController {
         }
       }
 
-      // Calcular monto en el servidor
-      const montoCalculado = paqueteSeleccionado
-        ? Number(paqueteSeleccionado.precio)
-        : cursosValidados.reduce((acc, c) => acc + Number(c.costo), 0);
+      // Calcular cotización oficial en el servidor (soporta paquetes fijos + tarifas por volumen acumulativas)
+      const cotizacion = await CursoVacacionalService.cotizarInscripcion({
+        cursosLista: cursosValidados,
+        periodo_vacacional_id: periodoIdComun,
+        ci: ci ? String(ci).trim() : null,
+        client,
+      });
+
+      const montoCalculado = Number(cotizacion.monto_final);
+      const paqueteIdAplicado = cotizacion.regla_aplicada?.id || null;
 
       if (!Number.isFinite(montoCalculado) || montoCalculado <= 0) {
         await client.query('ROLLBACK');
@@ -1075,13 +1155,13 @@ class CursoVacacionalController {
         const inscripcion = await InscripcionVacacional.create({
           codigo_inscripcion,
           codigo_grupo,
-          paquete_id: paquete_id || null,
+          paquete_id: paqueteIdAplicado,
           curso_vacacional_id: curso_id,
           nombres,
           apellido_paterno,
           apellido_materno,
           fecha_nacimiento,
-          ci,
+          ci: ci ? String(ci).trim() : null,
           genero,
           telefono,
           email,
@@ -1180,7 +1260,9 @@ class CursoVacacionalController {
           datos_nuevos: {
             codigo_grupo,
             total_cursos: cursosUnicos.length,
-            paquete_id,
+            paquete_id: paqueteIdAplicado,
+            regla_aplicada: cotizacion.regla_aplicada,
+            cursos_previos: cotizacion.cursos_previos,
             metodo_pago: metodo,
             monto_pagado: montoCalculado,
             recibo_interno,
@@ -1206,6 +1288,7 @@ class CursoVacacionalController {
           monto_pagado: montoCalculado,
           total_cursos: inscripciones.length,
           inscripciones,
+          cotizacion,
           requiere_verificacion: !esEfectivo,
           qr: qrRespuesta,
         }

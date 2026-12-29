@@ -20,6 +20,17 @@ const publicInscripcionLimiter = rateLimit({
   }
 });
 
+const publicCotizarLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: 'Demasiadas consultas de cotización desde esta IP. Intenta nuevamente en unos minutos.'
+  }
+});
+
 // ==========================================
 // RUTAS PÚBLICAS (sin autenticación)
 // ==========================================
@@ -50,6 +61,13 @@ router.get(
 router.get(
   '/publico/cursos/:id',
   CursoVacacionalController.obtenerCurso
+);
+
+// Cotización dinámica (pública)
+router.post(
+  '/publico/cotizar',
+  publicCotizarLimiter,
+  CursoVacacionalController.cotizar
 );
 
 // Inscripción (SIP QR)
@@ -244,6 +262,13 @@ router.get(
 // ==========================================
 // INSCRIPCIONES (protegidas)
 // ==========================================
+
+router.post(
+  '/cotizar',
+  authenticate,
+  authorize('curso_vacacional.ver'),
+  CursoVacacionalController.cotizar
+);
 
 router.post(
   '/inscripciones',

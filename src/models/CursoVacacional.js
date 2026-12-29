@@ -6,7 +6,7 @@ import { pool } from '../db/pool.js';
 // =============================================
 class PaqueteVacacional {
   static async findAll(filters = {}) {
-    const { search, activo, periodo_vacacional_id, soloActivos = false } = filters;
+    const { search, activo, periodo_vacacional_id, tipo_regla, soloActivos = false } = filters;
 
     const whereConditions = ['p.deleted_at IS NULL'];
     const queryParams = [];
@@ -26,6 +26,12 @@ class PaqueteVacacional {
       paramCounter++;
     }
 
+    if (tipo_regla) {
+      whereConditions.push(`p.tipo_regla = $${paramCounter}`);
+      queryParams.push(tipo_regla);
+      paramCounter++;
+    }
+
     if (search) {
       whereConditions.push(`(p.nombre ILIKE $${paramCounter} OR COALESCE(p.descripcion, '') ILIKE $${paramCounter})`);
       queryParams.push(`%${search}%`);
@@ -42,9 +48,23 @@ class PaqueteVacacional {
       FROM paquete_vacacional p
       LEFT JOIN periodo_vacacional pv ON p.periodo_vacacional_id = pv.id
       WHERE ${whereConditions.join(' AND ')}
-      ORDER BY pv.anio DESC NULLS LAST, p.cantidad_cursos ASC, p.precio ASC
+      ORDER BY pv.anio DESC NULLS LAST,
+               CASE WHEN p.tipo_regla = 'paquete_fijo' THEN 0 ELSE 1 END,
+               p.cantidad_cursos ASC,
+               p.precio ASC
     `;
     const result = await pool.query(query, queryParams);
+    return result.rows;
+  }
+
+  static async findByPeriodo(periodo_vacacional_id, client = null) {
+    const conn = client || pool;
+    const query = `
+      SELECT * FROM paquete_vacacional
+      WHERE periodo_vacacional_id = $1 AND activo = true AND deleted_at IS NULL
+      ORDER BY cantidad_cursos ASC, precio ASC
+    `;
+    const result = await conn.query(query, [periodo_vacacional_id]);
     return result.rows;
   }
 
@@ -78,15 +98,24 @@ class PaqueteVacacional {
   }
 
   static async create(data) {
-    const { periodo_vacacional_id, nombre, cantidad_cursos, precio, descripcion, activo } = data;
+    const {
+      periodo_vacacional_id,
+      nombre,
+      tipo_regla = 'paquete_fijo',
+      cantidad_cursos,
+      precio,
+      descripcion,
+      activo,
+    } = data;
     const query = `
-      INSERT INTO paquete_vacacional (periodo_vacacional_id, nombre, cantidad_cursos, precio, descripcion, activo)
-      VALUES ($1, $2, $3, $4, $5, $6)
+      INSERT INTO paquete_vacacional (periodo_vacacional_id, nombre, tipo_regla, cantidad_cursos, precio, descripcion, activo)
+      VALUES ($1, $2, $3, $4, $5, $6, $7)
       RETURNING *
     `;
     const result = await pool.query(query, [
       parseInt(periodo_vacacional_id, 10),
       nombre.trim(),
+      tipo_regla || 'paquete_fijo',
       parseInt(cantidad_cursos, 10),
       parseFloat(precio),
       descripcion?.trim() || null,
@@ -96,25 +125,37 @@ class PaqueteVacacional {
   }
 
   static async update(id, data) {
-    const { periodo_vacacional_id, nombre, cantidad_cursos, precio, descripcion, activo } = data;
+    const {
+      periodo_vacacional_id,
+      nombre,
+      tipo_regla,
+      cantidad_cursos,
+      precio,
+      descripcion,
+      activo,
+    } = data;
+    const actualizarDescripcion = descripcion !== undefined;
     const query = `
       UPDATE paquete_vacacional
       SET periodo_vacacional_id = COALESCE($1, periodo_vacacional_id),
           nombre = COALESCE($2, nombre),
-          cantidad_cursos = COALESCE($3, cantidad_cursos),
-          precio = COALESCE($4, precio),
-          descripcion = $5,
-          activo = COALESCE($6, activo),
+          tipo_regla = COALESCE($3, tipo_regla),
+          cantidad_cursos = COALESCE($4, cantidad_cursos),
+          precio = COALESCE($5, precio),
+          descripcion = CASE WHEN $6::boolean THEN $7 ELSE descripcion END,
+          activo = COALESCE($8, activo),
           updated_at = CURRENT_TIMESTAMP
-      WHERE id = $7 AND deleted_at IS NULL
+      WHERE id = $9 AND deleted_at IS NULL
       RETURNING *
     `;
     const result = await pool.query(query, [
       periodo_vacacional_id !== undefined ? parseInt(periodo_vacacional_id, 10) : null,
       nombre !== undefined ? nombre.trim() : null,
+      tipo_regla !== undefined ? tipo_regla : null,
       cantidad_cursos !== undefined ? parseInt(cantidad_cursos, 10) : null,
       precio !== undefined ? parseFloat(precio) : null,
-      descripcion !== undefined ? (descripcion?.trim() || null) : null,
+      actualizarDescripcion,
+      actualizarDescripcion ? (descripcion?.trim() || null) : null,
       activo !== undefined ? activo : null,
       id,
     ]);
@@ -1007,6 +1048,7 @@ class InscripcionVacacional {
         pv.tipo as periodo_tipo,
         pk.nombre as paquete_nombre,
         pk.cantidad_cursos as paquete_cantidad,
+        pk.tipo_regla as paquete_tipo_regla,
         pg.id as pago_id,
         pg.codigo_pago,
         COALESCE(pg.monto_pagado, 0) as monto_pagado,
@@ -1065,6 +1107,7 @@ class InscripcionVacacional {
         pk.nombre as paquete_nombre,
         pk.cantidad_cursos as paquete_cantidad,
         pk.precio as paquete_precio,
+        pk.tipo_regla as paquete_tipo_regla,
         u.username as verificado_por_username,
         pg.id as pago_id,
         pg.codigo_pago,
@@ -1117,6 +1160,7 @@ class InscripcionVacacional {
         pk.nombre as paquete_nombre,
         pk.cantidad_cursos as paquete_cantidad,
         pk.precio as paquete_precio,
+        pk.tipo_regla as paquete_tipo_regla,
         pg.id as pago_id,
         pg.codigo_pago,
         COALESCE(pg.monto_pagado, 0) as monto_pagado,
@@ -1253,6 +1297,23 @@ class InscripcionVacacional {
 
     const result = await pool.query(query, [periodo_vacacional_id]);
     return result.rows[0];
+  }
+
+  static async contarCursosPagadosEnPeriodo(periodo_vacacional_id, ci, client = null) {
+    if (!periodo_vacacional_id || !ci || !String(ci).trim()) return 0;
+    const conn = client || pool;
+    const query = `
+      SELECT COUNT(*)::int AS total
+      FROM inscripcion_vacacional iv
+      INNER JOIN curso_vacacional cv ON iv.curso_vacacional_id = cv.id
+      WHERE cv.periodo_vacacional_id = $1
+        AND UPPER(TRIM(iv.ci)) = UPPER(TRIM($2))
+        AND iv.pago_verificado = true
+        AND iv.estado IN ('pago_verificado', 'activo', 'completado')
+        AND iv.deleted_at IS NULL
+    `;
+    const result = await conn.query(query, [periodo_vacacional_id, String(ci).trim()]);
+    return parseInt(result.rows[0]?.total, 10) || 0;
   }
 
   static async findByCurso(curso_vacacional_id, estado = null) {
