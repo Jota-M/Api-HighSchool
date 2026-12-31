@@ -950,11 +950,30 @@ class CursoVacacionalController {
   }
 
   // ==========================================
-  // INSCRIPCIONES CON CARRITO LIBRE Y TARIFAS DINÁMICAS (SIP QR + EFECTIVO)
+  // CONFIGURACIÓN DE PAGO PÚBLICO (QR ESTÁTICO / SIP QR)
+  // ==========================================
+
+  static async obtenerConfigPago(req, res) {
+    const rawModo = (process.env.VACACIONAL_MODO_PAGO || 'qr_estatico').trim().toLowerCase();
+    const modo_pago = rawModo === 'qr' ? 'qr' : 'qr_estatico';
+
+    res.json({
+      success: true,
+      data: {
+        modo_pago,
+        qr_estatico_activo: true,
+        sip_activo: modo_pago === 'qr',
+      },
+    });
+  }
+
+  // ==========================================
+  // INSCRIPCIONES CON CARRITO LIBRE Y TARIFAS DINÁMICAS (QR ESTÁTICO + SIP QR + EFECTIVO)
   // ==========================================
 
   static async inscribir(req, res) {
     const client = await pool.connect();
+    let comprobantePublicId = null;
 
     try {
       await client.query('BEGIN');
@@ -977,6 +996,7 @@ class CursoVacacionalController {
         fecha_nacimiento, ci, genero, telefono, email, nombre_tutor,
         ci_tutor, telefono_tutor, parentesco_tutor,
         metodo_pago,
+        numero_comprobante,
         observaciones_pago,
         observaciones
       } = req.body;
@@ -1007,15 +1027,53 @@ class CursoVacacionalController {
         });
       }
 
-      const metodo = metodo_pago || (req.user ? 'efectivo' : 'qr');
-      const metodosValidos = ['qr', 'efectivo'];
+      const modoPublicoPorDefecto =
+        (process.env.VACACIONAL_MODO_PAGO || 'qr_estatico').trim().toLowerCase() === 'qr'
+          ? 'qr'
+          : 'qr_estatico';
+      const metodo = metodo_pago || (req.user ? 'efectivo' : modoPublicoPorDefecto);
+      const metodosValidos = ['qr', 'qr_estatico', 'efectivo'];
 
       if (!metodosValidos.includes(metodo)) {
         await client.query('ROLLBACK');
         return res.status(400).json({
           success: false,
-          message: 'Método de pago inválido. Solo se permite qr o efectivo'
+          message: 'Método de pago inválido. Solo se permite qr, qr_estatico o efectivo'
         });
+      }
+
+      const esEfectivo = metodo === 'efectivo';
+      const esQrEstatico = metodo === 'qr_estatico';
+
+      if (esQrEstatico) {
+        if (!numero_comprobante || !String(numero_comprobante).trim()) {
+          await client.query('ROLLBACK');
+          return res.status(400).json({
+            success: false,
+            message: 'El número de comprobante es obligatorio'
+          });
+        }
+        if (!req.file) {
+          await client.query('ROLLBACK');
+          return res.status(400).json({
+            success: false,
+            message: 'Debe adjuntar la imagen del comprobante de pago'
+          });
+        }
+        if (!UploadImage.isValidImage(req.file)) {
+          await client.query('ROLLBACK');
+          return res.status(400).json({
+            success: false,
+            message: 'El comprobante debe ser una imagen válida (JPG, PNG, GIF o WEBP)'
+          });
+        }
+        if (!UploadImage.isValidSize(req.file, 5)) {
+          await client.query('ROLLBACK');
+          return res.status(400).json({
+            success: false,
+            message: 'La imagen del comprobante no puede superar los 5MB'
+          });
+        }
       }
 
       if (metodo === 'efectivo' && !req.user) {
@@ -1135,8 +1193,7 @@ class CursoVacacionalController {
 
       const codigo_grupo = await InscripcionVacacional.generateCodigoGrupo(client);
 
-      const esEfectivo = metodo === 'efectivo';
-      const fechaLimite = esEfectivo
+      const fechaLimite = (esEfectivo || esQrEstatico)
         ? null
         : new Date(Date.now() + EXPIRACION_QR_MINUTOS * 60 * 1000);
 
@@ -1184,6 +1241,8 @@ class CursoVacacionalController {
       let pagoCreado;
       let recibo_interno = null;
       let qrRespuesta = null;
+      let comprobante_pago_url = null;
+      const numeroComprobanteLimpio = numero_comprobante ? String(numero_comprobante).trim() : null;
 
       if (esEfectivo) {
         recibo_interno = await PagoVacacional.generateReciboInterno(client);
@@ -1192,6 +1251,24 @@ class CursoVacacionalController {
           monto_pagado: montoCalculado,
           recibo_interno,
           registrado_por: req.user.id,
+          observaciones: observaciones_pago || null,
+        }, client);
+      } else if (esQrEstatico) {
+        const uploadResult = await UploadImage.uploadFromBuffer(
+          req.file.buffer,
+          'comprobantes_vacacionales',
+          `comprobante_${codigo_grupo}_${Date.now()}`
+        );
+        comprobante_pago_url = uploadResult.url;
+        comprobantePublicId = uploadResult.public_id;
+
+        pagoCreado = await PagoVacacional.createQrEstatico({
+          codigo_grupo,
+          monto_pagado: montoCalculado,
+          numero_referencia: numeroComprobanteLimpio,
+          comprobante_pago_url,
+          comprobante_public_id: comprobantePublicId,
+          registrado_por: req.user?.id || null,
           observaciones: observaciones_pago || null,
         }, client);
       } else {
@@ -1247,6 +1324,9 @@ class CursoVacacionalController {
       if (esEfectivo) {
         CursoVacacionalService.notificarPagoConfirmadoWhatsApp(codigo_grupo)
           .catch((err) => console.error('[VacacionalWhatsApp] Error en notificación efectivo:', err.message));
+      } else if (esQrEstatico) {
+        CursoVacacionalService.notificarComprobanteRecibidoWhatsApp(codigo_grupo)
+          .catch((err) => console.error('[VacacionalWhatsApp] Error en notificación comprobante recibido:', err.message));
       }
 
       if (req.user) {
@@ -1279,7 +1359,9 @@ class CursoVacacionalController {
         success: true,
         message: esEfectivo
           ? 'Inscripción creada y pago en efectivo registrado exitosamente'
-          : 'Inscripción reservada. Escanea el QR para completar el pago en los próximos 30 minutos.',
+          : esQrEstatico
+            ? 'Inscripción registrada. Tu comprobante está en revisión por administración.'
+            : 'Inscripción reservada. Escanea el QR para completar el pago en los próximos 30 minutos.',
         data: {
           codigo_grupo,
           codigo_pago: pagoCreado.codigo_pago,
@@ -1291,10 +1373,19 @@ class CursoVacacionalController {
           cotizacion,
           requiere_verificacion: !esEfectivo,
           qr: qrRespuesta,
+          comprobante_pago_url,
+          numero_comprobante: numeroComprobanteLimpio,
         }
       });
     } catch (error) {
       await client.query('ROLLBACK');
+      if (comprobantePublicId) {
+        try {
+          await UploadImage.deleteImage(comprobantePublicId);
+        } catch (cleanupErr) {
+          console.warn('[InscribirVacacional] No se pudo limpiar comprobante en Cloudinary:', cleanupErr.message);
+        }
+      }
       console.error('Error al inscribir:', error);
 
       res.status(500).json({
@@ -1662,11 +1753,45 @@ class CursoVacacionalController {
         });
       }
 
+      const pago = await PagoVacacional.findUltimoPorGrupo(inscripcion.codigo_grupo);
+
+      if (pago?.metodo_pago === 'qr_estatico') {
+        const resultado = await CursoVacacionalService.verificarPagoManualVacacional(
+          inscripcion.codigo_grupo,
+          req.user.id
+        );
+
+        const reqInfo = RequestInfo.extract(req);
+        await ActividadLog.create({
+          usuario_id: req.user.id,
+          accion: 'verificar_pago_vacacional',
+          modulo: 'curso_vacacional',
+          tabla_afectada: 'pago_vacacional',
+          registro_id: resultado.pago.id,
+          datos_nuevos: {
+            codigo_grupo: inscripcion.codigo_grupo,
+            metodo_pago: 'qr_estatico',
+            numero_referencia: resultado.pago.numero_referencia,
+            monto_pagado: resultado.pago.monto_pagado,
+          },
+          ip_address: reqInfo.ip,
+          user_agent: reqInfo.userAgent,
+          resultado: 'exitoso',
+          mensaje: `Pago QR estático verificado manualmente: ${inscripcion.codigo_grupo}`,
+        });
+
+        return res.json({
+          success: true,
+          message: 'Pago por QR estático verificado exitosamente',
+          data: resultado,
+        });
+      }
+
       req.params.codigo_grupo = inscripcion.codigo_grupo;
       return CursoVacacionalController.consultarEstadoSIP(req, res);
     } catch (error) {
       console.error('Error al verificar pago:', error);
-      res.status(500).json({
+      res.status(error.status || 500).json({
         success: false,
         message: 'Error al verificar pago: ' + error.message
       });

@@ -470,7 +470,7 @@ class CursoVacacionalService {
         AND iv.deleted_at IS NULL
       LEFT JOIN pago_vacacional pg ON pg.codigo_grupo = iv.codigo_grupo
         AND pg.anulado = false
-        AND (pg.metodo_pago = 'efectivo' OR (pg.metodo_pago = 'qr' AND pg.qr_estado = 'pagado'))
+        AND (pg.metodo_pago = 'efectivo' OR (pg.metodo_pago IN ('qr', 'qr_estatico') AND pg.qr_estado = 'pagado'))
       WHERE cv.periodo_vacacional_id = $1 AND cv.deleted_at IS NULL
       GROUP BY cv.id
       ORDER BY total_ingresos DESC
@@ -766,6 +766,60 @@ class CursoVacacionalService {
   }
 
   /**
+   * Verifica manualmente un pago por QR estático + comprobante (Admin).
+   * Dispara el trigger de centralización a ingreso y envía comprobante PDF por WhatsApp.
+   */
+  static async verificarPagoManualVacacional(codigo_grupo, verificadoPor = null) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const pago = await PagoVacacional.findUltimoPorGrupo(codigo_grupo, client);
+      if (!pago || pago.metodo_pago !== 'qr_estatico') {
+        await client.query('ROLLBACK');
+        const err = new Error('No se encontró un pago por QR estático asociado a esta inscripción');
+        err.status = 404;
+        throw err;
+      }
+
+      if (pago.qr_estado === 'pagado') {
+        await client.query('ROLLBACK');
+        const err = new Error('El pago ya fue verificado anteriormente');
+        err.status = 400;
+        throw err;
+      }
+
+      const pagoActualizado = await PagoVacacional.marcarQrEstaticoPagado(
+        pago.id,
+        verificadoPor,
+        client
+      );
+
+      const inscripciones = await InscripcionVacacional.marcarPagadoPorGrupo(
+        codigo_grupo,
+        verificadoPor,
+        client
+      );
+
+      await client.query('COMMIT');
+
+      CursoVacacionalService.notificarPagoConfirmadoWhatsApp(codigo_grupo)
+        .catch((err) => console.error('[VacacionalWhatsApp] Error en notificación QR estático:', err.message));
+
+      return {
+        codigo_grupo,
+        pago: pagoActualizado,
+        inscripciones,
+      };
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
    * Cron job: expira inscripciones pendientes pasados 30 min, inhabilita QR en SIP y libera cupos
    */
   static async liberarInscripcionesVencidas() {
@@ -880,6 +934,78 @@ class CursoVacacionalService {
       return resultado;
     } catch (error) {
       console.error(`[VacacionalWhatsApp] Error inesperado al notificar grupo ${codigo_grupo}:`, error.message);
+      return { success: false, error: error.message };
+    }
+  }
+
+  /**
+   * Envía de forma no bloqueante un aviso de recepción por WhatsApp al tutor
+   * cuando sube su comprobante de QR estático (antes de la aprobación administrativa).
+   */
+  static async notificarComprobanteRecibidoWhatsApp(codigo_grupo) {
+    try {
+      const inscripcionesGrupo = await InscripcionVacacional.findByCodigoGrupo(codigo_grupo);
+      if (!inscripcionesGrupo || inscripcionesGrupo.length === 0) {
+        console.warn(`[VacacionalWhatsApp] Grupo ${codigo_grupo} sin inscripciones para aviso de recepción`);
+        return { skipped: true, reason: 'not_found' };
+      }
+
+      const inscripcion = inscripcionesGrupo[0];
+      const telefono = (inscripcion.telefono_tutor || '').toString().trim();
+      if (!telefono) {
+        console.warn(`[VacacionalWhatsApp] Grupo ${codigo_grupo} sin telefono_tutor`);
+        return { skipped: true, reason: 'no_phone' };
+      }
+
+      const estudiante = [inscripcion.nombres, inscripcion.apellido_paterno, inscripcion.apellido_materno]
+        .filter(Boolean)
+        .join(' ');
+      const montoTotal = Number(inscripcion.monto_pagado || 0).toFixed(2);
+      const detalleCursos = inscripcionesGrupo
+        .map((item) => {
+          const horaIni = item.curso_hora_inicio ? item.curso_hora_inicio.toString().slice(0, 5) : '';
+          const horaFin = item.curso_hora_fin ? item.curso_hora_fin.toString().slice(0, 5) : '';
+          const horario = [item.curso_dias_semana, horaIni && horaFin ? `${horaIni}-${horaFin}` : '']
+            .filter(Boolean)
+            .join(' · ');
+          return `• ${item.curso_nombre}${horario ? ` (${horario})` : ''}`;
+        })
+        .join('\n');
+
+      const body = [
+        '📩 *Solicitud de Inscripción Recibida — Cursos Vacacionales*',
+        '*U.E.P. La Voz de Cristo*',
+        '',
+        `Hola *${inscripcion.nombre_tutor || 'estimado tutor'}*, recibimos la inscripción y el comprobante de pago de *${estudiante}*.`,
+        inscripcion.periodo_nombre ? `📅 *Periodo:* ${inscripcion.periodo_nombre}` : null,
+        '',
+        '*Cursos seleccionados:*',
+        detalleCursos,
+        '',
+        `💰 *Monto reportado:* Bs. ${montoTotal}`,
+        inscripcion.numero_referencia ? `🧾 *N° Comprobante:* ${inscripcion.numero_referencia}` : null,
+        `🔖 *Código de grupo:* ${inscripcion.codigo_grupo}`,
+        '',
+        '⏳ *Estado:* En verificación por administración.',
+        'Apenas confirmemos tu pago, te enviaremos tu *recibo oficial en PDF* por este mismo WhatsApp.',
+      ]
+        .filter((line) => line !== null)
+        .join('\n');
+
+      const resultado = await whatsappService.enviarMensaje({
+        to: telefono,
+        body,
+      });
+
+      if (!resultado.success) {
+        console.warn(`[VacacionalWhatsApp] Falló aviso de recepción para ${codigo_grupo} (${telefono}): ${resultado.error}`);
+      } else {
+        console.log(`✅ [VacacionalWhatsApp] Aviso de recepción enviado para grupo ${codigo_grupo} -> ${telefono}`);
+      }
+
+      return resultado;
+    } catch (error) {
+      console.error(`[VacacionalWhatsApp] Error inesperado en aviso de recepción ${codigo_grupo}:`, error.message);
       return { success: false, error: error.message };
     }
   }

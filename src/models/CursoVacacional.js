@@ -745,6 +745,58 @@ class PagoVacacional {
     return result.rows[0];
   }
 
+  static async createQrEstatico(data, client = null) {
+    const conn = client || pool;
+    const {
+      codigo_grupo,
+      monto_pagado,
+      numero_referencia,
+      comprobante_pago_url,
+      comprobante_public_id = null,
+      registrado_por = null,
+      observaciones = null,
+    } = data;
+
+    const codigo_pago = await this.generateCodigoPago(conn);
+
+    const query = `
+      INSERT INTO pago_vacacional (
+        codigo_pago, codigo_grupo, monto_pagado, metodo_pago,
+        qr_estado, numero_referencia, comprobante_pago_url,
+        comprobante_public_id, registrado_por, observaciones
+      )
+      VALUES ($1, $2, $3, 'qr_estatico', 'pendiente', $4, $5, $6, $7, $8)
+      RETURNING *
+    `;
+
+    const result = await conn.query(query, [
+      codigo_pago,
+      codigo_grupo,
+      monto_pagado,
+      numero_referencia,
+      comprobante_pago_url,
+      comprobante_public_id,
+      registrado_por,
+      observaciones,
+    ]);
+    return result.rows[0];
+  }
+
+  static async marcarQrEstaticoPagado(id, verificado_por = null, client = null) {
+    const conn = client || pool;
+    const query = `
+      UPDATE pago_vacacional
+      SET qr_estado = 'pagado',
+          registrado_por = COALESCE(registrado_por, $2),
+          fecha_pago = CURRENT_TIMESTAMP,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = $1
+      RETURNING *
+    `;
+    const result = await conn.query(query, [id, verificado_por]);
+    return result.rows[0];
+  }
+
   static async findByQrData(alias, client = null, { forUpdate = false } = {}) {
     const conn = client || pool;
     const lock = forUpdate ? 'FOR UPDATE' : '';
@@ -1060,6 +1112,7 @@ class InscripcionVacacional {
         pg.transaccion_id,
         pg.banco_origen,
         pg.numero_referencia,
+        pg.comprobante_pago_url,
         pg.fecha_pago,
         pg.observaciones as observaciones_pago
       FROM inscripcion_vacacional iv
@@ -1121,6 +1174,7 @@ class InscripcionVacacional {
         pg.transaccion_id,
         pg.banco_origen,
         pg.numero_referencia,
+        pg.comprobante_pago_url,
         pg.fecha_pago,
         pg.observaciones as observaciones_pago
       FROM inscripcion_vacacional iv
@@ -1173,6 +1227,7 @@ class InscripcionVacacional {
         pg.transaccion_id,
         pg.banco_origen,
         pg.numero_referencia,
+        pg.comprobante_pago_url,
         pg.fecha_pago,
         pg.observaciones as observaciones_pago
       FROM inscripcion_vacacional iv
@@ -1279,7 +1334,7 @@ class InscripcionVacacional {
         FROM pago_vacacional pg
         INNER JOIN inscripciones_periodo ip ON ip.codigo_grupo = pg.codigo_grupo
         WHERE pg.anulado = false
-          AND (pg.metodo_pago = 'efectivo' OR (pg.metodo_pago = 'qr' AND pg.qr_estado = 'pagado'))
+          AND (pg.metodo_pago = 'efectivo' OR (pg.metodo_pago IN ('qr', 'qr_estatico') AND pg.qr_estado = 'pagado'))
       )
       SELECT
         (SELECT COUNT(*) FROM inscripciones_periodo) as total_inscripciones,

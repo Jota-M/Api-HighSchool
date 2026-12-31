@@ -86,7 +86,9 @@ class InscripcionVacacionalPDFController {
     const montoTotal = Number(inscripcion.monto_pagado || 0).toFixed(2);
     const metodoTexto = inscripcion.metodo_pago === 'efectivo'
       ? 'Efectivo'
-      : 'QR (SIP - Banco BISA)';
+      : inscripcion.metodo_pago === 'qr_estatico'
+        ? 'QR (Comprobante)'
+        : 'QR (SIP - Banco BISA)';
 
     const detalleCursos = lista.map((item) => {
       const horaIni = item.curso_hora_inicio ? item.curso_hora_inicio.toString().slice(0, 5) : '';
@@ -504,11 +506,16 @@ class InscripcionVacacionalPDFController {
     const metodoPagoTexto = {
       efectivo: 'Efectivo',
       qr: 'QR (SIP - Banco BISA)',
+      qr_estatico: 'QR (Comprobante)',
     };
 
     const detallesPago = [`Método: ${metodoPagoTexto[inscripcion.metodo_pago] || inscripcion.metodo_pago || 'N/A'}`];
     if (inscripcion.numero_referencia) {
-      detallesPago.push(`N° Op. SIP: ${inscripcion.numero_referencia}`);
+      detallesPago.push(
+        inscripcion.metodo_pago === 'qr_estatico'
+          ? `N° Comprobante: ${inscripcion.numero_referencia}`
+          : `N° Op. SIP: ${inscripcion.numero_referencia}`
+      );
     } else if (inscripcion.recibo_interno) {
       detallesPago.push(`Recibo: ${inscripcion.recibo_interno}`);
     } else if (inscripcion.codigo_pago) {
@@ -572,6 +579,11 @@ class InscripcionVacacionalPDFController {
         .text('Pago Digital SIP (Banco BISA)', 380, firmaY + 31, { width: 150, lineBreak: false });
       doc.fontSize(6).font('Helvetica').fillColor(pagoVerificado ? green : amber)
         .text(pagoVerificado ? 'Verificación Automática' : 'Pendiente de confirmación', 380, firmaY + 42);
+    } else if (inscripcion.metodo_pago === 'qr_estatico') {
+      doc.fontSize(7).font('Helvetica-Bold').fillColor(darkBlue)
+        .text('Pago por QR / Comprobante', 380, firmaY + 31, { width: 150, lineBreak: false });
+      doc.fontSize(6).font('Helvetica').fillColor(pagoVerificado ? green : amber)
+        .text(pagoVerificado ? 'Verificado por Administración' : 'Pendiente de verificación', 380, firmaY + 42);
     } else {
       doc.fontSize(7).font('Helvetica-Bold').fillColor(darkGray)
         .text('U.E.P. La Voz de Cristo', 380, firmaY + 31, { width: 150, lineBreak: false });

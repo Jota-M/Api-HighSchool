@@ -70,10 +70,18 @@ router.post(
   CursoVacacionalController.cotizar
 );
 
-// Inscripción (SIP QR)
+// Configuración de modo de pago público (qr | qr_estatico)
+router.get(
+  '/publico/config-pago',
+  CursoVacacionalController.obtenerConfigPago
+);
+
+// Inscripción (QR estático + comprobante o SIP QR)
 router.post(
   '/publico/inscribir',
   publicInscripcionLimiter,
+  upload.single('comprobante'),
+  handleMulterError,
   CursoVacacionalController.inscribir
 );
 
